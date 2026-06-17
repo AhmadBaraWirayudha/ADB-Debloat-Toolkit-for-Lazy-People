@@ -1,4 +1,5 @@
-# ADB Debloat & Lightening Toolkit
+# ADB Debloat & Toolkit
+Why? Because i'm lazy
 
 Two files that work together:
 
