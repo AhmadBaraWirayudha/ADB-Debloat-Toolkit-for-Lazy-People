@@ -1,0 +1,521 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>ADB Build Station</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+  :root{
+    --bg:#12151b; --panel:#181d25; --panel2:#1f2530; --line:#2a323d;
+    --text:#e7eaee; --text-dim:#8b95a3; --text-faint:#5b6472;
+    --accent:#5ee6a8; --accent-dim:rgba(94,230,168,.12); --accent-line:rgba(94,230,168,.35);
+    --warn:#f2b84b; --warn-dim:rgba(242,184,75,.12);
+    --danger:#e2596b; --danger-dim:rgba(226,89,107,.12);
+    --mono:'JetBrains Mono',ui-monospace,SFMono-Regular,Consolas,monospace;
+    --sans:'Inter',system-ui,-apple-system,'Segoe UI',sans-serif;
+    --radius:10px;
+  }
+  *{box-sizing:border-box;}
+  html,body{margin:0;padding:0;background:var(--bg);color:var(--text);font-family:var(--sans);}
+  body{padding:28px 28px 60px;}
+  @media (max-width:640px){ body{padding:18px 14px 44px;} }
+  a{color:var(--accent);}
+
+  /* ---------- header ---------- */
+  .header{display:flex;align-items:flex-start;gap:16px;margin-bottom:6px;}
+  .mark{flex:none;width:40px;height:40px;margin-top:2px;}
+  h1{font-family:var(--mono);font-weight:700;font-size:1.5rem;letter-spacing:-0.01em;margin:0 0 6px;}
+  .subtitle{color:var(--text-dim);font-size:.92rem;line-height:1.5;max-width:640px;margin:0;}
+  .legend{display:flex;gap:18px;margin:18px 0 26px;flex-wrap:wrap;font-size:.78rem;color:var(--text-dim);font-family:var(--mono);}
+  .legend-item{display:flex;align-items:center;gap:7px;}
+  .diamond{width:9px;height:9px;transform:rotate(45deg);flex:none;}
+  .diamond.low{background:var(--accent);}
+  .diamond.medium{background:var(--warn);}
+  .diamond.high{background:var(--danger);}
+
+  /* ---------- layout ---------- */
+  .station{display:grid;grid-template-columns:1fr 380px;gap:22px;align-items:start;}
+  @media (max-width:980px){ .station{grid-template-columns:1fr;} }
+
+  .panel{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);overflow:hidden;}
+  .panel + .panel{margin-top:22px;}
+  .panel-head{padding:16px 18px;border-bottom:1px solid var(--line);display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;}
+  .panel-head h2{font-family:var(--mono);font-size:.95rem;font-weight:600;margin:0;letter-spacing:.01em;}
+  .panel-head .hint{font-size:.78rem;color:var(--text-faint);}
+  .panel-body{padding:18px;}
+
+  /* ---------- csv import ---------- */
+  .import-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:14px;}
+  .file-btn{font-family:var(--mono);font-size:.8rem;background:var(--panel2);border:1px solid var(--line);color:var(--text);padding:8px 14px;border-radius:7px;cursor:pointer;}
+  .file-btn:hover{border-color:var(--accent-line);}
+  input[type=file]{display:none;}
+  .status-pill{font-size:.74rem;color:var(--text-faint);font-family:var(--mono);}
+
+  table{width:100%;border-collapse:collapse;font-size:.84rem;}
+  thead th{text-align:left;font-family:var(--mono);font-weight:500;font-size:.72rem;color:var(--text-faint);text-transform:uppercase;letter-spacing:.04em;padding:6px 8px;border-bottom:1px solid var(--line);}
+  tbody td{padding:10px 8px;border-bottom:1px solid var(--line);vertical-align:top;}
+  tbody tr:last-child td{border-bottom:none;}
+  .pkg-name{font-family:var(--mono);font-size:.78rem;color:var(--text);}
+  .pkg-type{font-size:.7rem;color:var(--text-faint);}
+  .desc-cell{color:var(--text-dim);font-size:.8rem;line-height:1.45;max-width:340px;}
+  .verdict{display:inline-flex;align-items:center;gap:6px;font-family:var(--mono);font-size:.72rem;padding:3px 8px;border-radius:5px;white-space:nowrap;}
+  .verdict.Yes{background:var(--accent-dim);color:var(--accent);}
+  .verdict.Caution{background:var(--warn-dim);color:var(--warn);}
+  .verdict.No{background:var(--danger-dim);color:var(--danger);}
+  .verdict.Unknown{background:var(--panel2);color:var(--text-faint);}
+
+  .add-btn{font-family:var(--mono);font-size:.78rem;background:var(--accent-dim);border:1px solid var(--accent-line);color:var(--accent);padding:5px 11px;border-radius:6px;cursor:pointer;white-space:nowrap;}
+  .add-btn:hover{background:var(--accent);color:#0c1410;}
+  .add-btn:disabled{opacity:.35;cursor:default;}
+  .add-btn.added{background:var(--panel2);border-color:var(--line);color:var(--text-faint);}
+  .blocked-label{font-size:.72rem;color:var(--text-faint);font-family:var(--mono);}
+  .link-btn{font-size:.74rem;color:var(--text-dim);text-decoration:underline;}
+
+  /* ---------- tweak cards ---------- */
+  .cat-label{font-family:var(--mono);font-size:.72rem;text-transform:uppercase;letter-spacing:.06em;color:var(--text-faint);margin:22px 0 10px;}
+  .cat-label:first-child{margin-top:0;}
+  .tweak-card{display:flex;align-items:flex-start;gap:12px;padding:13px 14px;border:1px solid var(--line);border-radius:8px;margin-bottom:10px;background:var(--panel2);}
+  .tweak-main{flex:1;min-width:0;}
+  .tweak-title{font-size:.86rem;font-weight:500;margin:0 0 4px;display:flex;align-items:center;gap:8px;}
+  .tweak-note{font-size:.78rem;color:var(--text-dim);line-height:1.45;margin:0;}
+  .tweak-cmd{font-family:var(--mono);font-size:.72rem;color:var(--text-faint);margin-top:6px;word-break:break-all;}
+  .pkg-input{font-family:var(--mono);font-size:.76rem;background:var(--bg);border:1px solid var(--line);color:var(--text);padding:6px 9px;border-radius:6px;margin-top:8px;width:100%;max-width:260px;}
+  .pkg-input:focus{outline:2px solid var(--accent-line);outline-offset:1px;}
+  .tweak-action{flex:none;display:flex;flex-direction:column;align-items:flex-end;gap:6px;padding-top:1px;}
+
+  /* ---------- cart ---------- */
+  .cart{position:sticky;top:22px;}
+  .cart-empty{color:var(--text-faint);font-size:.84rem;line-height:1.6;padding:6px 0;}
+  .cart-item{display:flex;align-items:flex-start;gap:8px;padding:9px 0;border-bottom:1px solid var(--line);}
+  .cart-item:last-child{border-bottom:none;}
+  .cart-item-text{flex:1;min-width:0;}
+  .cart-item-label{font-size:.82rem;font-weight:500;}
+  .cart-item-cmd{font-family:var(--mono);font-size:.7rem;color:var(--text-faint);word-break:break-all;margin-top:2px;}
+  .remove-btn{flex:none;background:none;border:none;color:var(--text-faint);font-size:1rem;cursor:pointer;line-height:1;padding:2px 4px;}
+  .remove-btn:hover{color:var(--danger);}
+  .count-badge{font-family:var(--mono);font-size:.72rem;background:var(--panel2);border:1px solid var(--line);border-radius:5px;padding:2px 7px;color:var(--text-dim);}
+
+  textarea.preview{width:100%;min-height:140px;background:var(--bg);border:1px solid var(--line);border-radius:7px;color:var(--text-dim);font-family:var(--mono);font-size:.72rem;line-height:1.5;padding:10px;resize:vertical;margin-top:14px;}
+
+  .cart-actions{display:flex;gap:8px;margin-top:12px;flex-wrap:wrap;}
+  .btn{font-family:var(--mono);font-size:.78rem;padding:9px 13px;border-radius:7px;cursor:pointer;border:1px solid var(--line);background:var(--panel2);color:var(--text);flex:1;text-align:center;}
+  .btn:hover{border-color:var(--accent-line);}
+  .btn.primary{background:var(--accent);color:#0c1410;border-color:var(--accent);font-weight:600;}
+  .btn.primary:hover{filter:brightness(1.08);}
+  .btn.ghost{flex:none;background:transparent;color:var(--text-faint);}
+  .copy-msg{font-size:.74rem;color:var(--accent);height:14px;margin-top:8px;}
+
+  .footnote{color:var(--text-faint);font-size:.76rem;margin-top:10px;line-height:1.6;}
+  button:focus-visible, input:focus-visible, .file-btn:focus-visible{outline:2px solid var(--accent);outline-offset:2px;}
+  @media (prefers-reduced-motion: no-preference){
+    .cart-item{animation:slide-in .22s ease-out;}
+  }
+  @keyframes slide-in{from{opacity:0;transform:translateX(6px);}to{opacity:1;transform:translateX(0);}}
+</style>
+</head>
+<body>
+
+<div class="header">
+  <svg class="mark" viewBox="0 0 40 40" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <circle cx="8" cy="8" r="3.5" stroke="#5ee6a8" stroke-width="1.6"/>
+    <path d="M8 11.5V20a4 4 0 0 0 4 4h6" stroke="#5ee6a8" stroke-width="1.6"/>
+    <rect x="14.5" y="20.5" width="7" height="7" transform="rotate(45 18 24)" fill="#5ee6a8"/>
+    <path d="M22 24h6a4 4 0 0 0 4-4v-2" stroke="#3a4452" stroke-width="1.6"/>
+    <path d="M22 24h6a4 4 0 0 1 4 4v4" stroke="#3a4452" stroke-width="1.6"/>
+    <circle cx="32" cy="14" r="3" stroke="#3a4452" stroke-width="1.6"/>
+    <circle cx="32" cy="34" r="3" stroke="#3a4452" stroke-width="1.6"/>
+  </svg>
+  <div>
+    <h1>ADB Build Station</h1>
+    <p class="subtitle">Click + on anything below — bloatware your phone doesn't need, or settings that lighten the
+    load — and assemble it into one script. Nothing touches your phone until you run the file yourself.</p>
+  </div>
+</div>
+
+<div class="legend">
+  <span class="legend-item"><span class="diamond low"></span> Low risk, fully reversible</span>
+  <span class="legend-item"><span class="diamond medium"></span> Medium risk, read first</span>
+  <span class="legend-item"><span class="diamond high"></span> Avoid / not actionable here</span>
+</div>
+
+<div class="station">
+  <div class="catalog">
+
+    <div class="panel">
+      <div class="panel-head">
+        <h2>01 — Bloatware Cleanup</h2>
+        <span class="hint">From adb_debloat_analyzer.py's CSV output</span>
+      </div>
+      <div class="panel-body">
+        <div class="import-row">
+          <label class="file-btn" for="csvInput">Import CSV report</label>
+          <input type="file" id="csvInput" accept=".csv" />
+          <span class="status-pill" id="csvStatus">Showing sample data — import your real report to replace it.</span>
+        </div>
+        <div style="overflow-x:auto;">
+          <table>
+            <thead>
+              <tr><th>Package</th><th>What it does</th><th>Verdict</th><th></th></tr>
+            </thead>
+            <tbody id="bloatRows"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-head">
+        <h2>02 — Performance &amp; Lightness Tweaks</h2>
+        <span class="hint">Verified ADB settings, not the made-up "gpu_turbo" lists floating around online</span>
+      </div>
+      <div class="panel-body" id="tweakList"></div>
+    </div>
+
+  </div>
+
+  <div class="cart panel">
+    <div class="panel-head">
+      <h2>Your Script</h2>
+      <span class="count-badge" id="cartCount">0 items</span>
+    </div>
+    <div class="panel-body">
+      <div id="cartItems"><div class="cart-empty">Nothing added yet. Click any + button on the left to start building your script.</div></div>
+      <textarea class="preview" id="scriptPreview" readonly spellcheck="false"></textarea>
+      <div class="cart-actions">
+        <button class="btn" id="copyBtn">Copy script</button>
+        <button class="btn ghost" id="clearBtn">Clear</button>
+      </div>
+      <div class="cart-actions">
+        <button class="btn primary" id="dlSh">Download .sh (Mac/Linux)</button>
+        <button class="btn primary" id="dlBat">Download .bat (Windows)</button>
+      </div>
+      <div class="copy-msg" id="copyMsg"></div>
+      <p class="footnote">Each downloaded file also lists the matching "undo" command for every reversible item, as comments at the bottom. Review every line before running — especially anything marked Caution.</p>
+    </div>
+  </div>
+</div>
+
+<script>
+/* ----------------------------------------------------------------------
+   Sample bloat data (real entries from the Universal Android Debloater
+   community database) — shown until the user imports their own CSV.
+---------------------------------------------------------------------- */
+const SAMPLE_ROWS = [
+  {pkg:"com.facebook.appmanager", type:"System", desc:"Facebook app manager handles Facebook app updates.",
+   verdict:"Yes", action:"Uninstall", cmd:"adb shell pm uninstall --user 0 com.facebook.appmanager", link:""},
+  {pkg:"com.samsung.android.app.spage", type:"System", desc:"Samsung Free (formerly \u201cBixby Home\u201d) \u2014 a scrolling feed of weather, fitness and smart-home info Bixby can interact with.",
+   verdict:"Yes", action:"Uninstall", cmd:"adb shell pm uninstall --user 0 com.samsung.android.app.spage", link:""},
+  {pkg:"com.miui.cleanmaster", type:"System", desc:"Xiaomi's \u201cMi Cleaner.\u201d Built by Cheetah Mobile, previously caught in ad-fraud and user data theft and pulled from the Play Store.",
+   verdict:"Yes", action:"Uninstall", cmd:"adb shell pm uninstall --user 0 com.miui.cleanmaster", link:""},
+  {pkg:"com.android.printspooler", type:"System", desc:"Manages printing. Disabling breaks the print-settings submenu on most devices, but is otherwise safe \u2014 only printing itself stops working.",
+   verdict:"Caution", action:"Disable", cmd:"adb shell pm disable-user --user 0 com.android.printspooler", link:""},
+  {pkg:"android.ext.shared", type:"System", desc:"Core Android shared library. Removing it can cause a boot loop.",
+   verdict:"No", action:"Do Not Remove", cmd:"", link:""},
+  {pkg:"com.spotify.music", type:"User-Installed", desc:"Regular user-installed application.",
+   verdict:"Yes", action:"Uninstall", cmd:"adb shell pm uninstall --user 0 com.spotify.music", link:""},
+  {pkg:"com.totally.unknown.examplepkg", type:"System", desc:"(not in community database)",
+   verdict:"Unknown", action:"Research First", cmd:"",
+   link:"https://www.google.com/search?q=com.totally.unknown.examplepkg+android+package+what+is+it"},
+];
+
+/* ----------------------------------------------------------------------
+   Verified performance / lightness tweaks. Every command here was
+   confirmed against Android documentation or long-standing AOSP
+   behaviour before being included.
+---------------------------------------------------------------------- */
+const TWEAKS = [
+  {cat:"Animation Speed", id:"anim-window", label:"Disable window animations", risk:"low",
+   cmd:"adb shell settings put global window_animation_scale 0", revert:"adb shell settings put global window_animation_scale 1",
+   note:"Windows just appear instantly instead of zooming open/closed."},
+  {cat:"Animation Speed", id:"anim-transition", label:"Disable transition animations", risk:"low",
+   cmd:"adb shell settings put global transition_animation_scale 0", revert:"adb shell settings put global transition_animation_scale 1",
+   note:"Removes the animation when switching between screens."},
+  {cat:"Animation Speed", id:"anim-animator", label:"Disable animator duration scale", risk:"low",
+   cmd:"adb shell settings put global animator_duration_scale 0", revert:"adb shell settings put global animator_duration_scale 1",
+   note:"Speeds up general UI effects \u2014 ripples, spinners, expand/collapse."},
+
+  {cat:"Background Behavior", id:"dont-keep", label:"Don't keep activities (kill apps the instant you leave them)", risk:"medium",
+   cmd:"adb shell settings put global always_finish_activities 1", revert:"adb shell settings put global always_finish_activities 0",
+   note:"Frees RAM immediately, but poorly-built apps may restart from scratch when you switch back. This is the real Developer Options toggle."},
+  {cat:"Background Behavior", id:"restrict-bg", label:"Stop one app from running in the background", risk:"low", needsPackage:true,
+   cmdTpl:"adb shell cmd appops set {pkg} RUN_IN_BACKGROUND ignore", revertTpl:"adb shell cmd appops set {pkg} RUN_IN_BACKGROUND allow",
+   note:"Officially documented by Google \u2014 good for one chatty app instead of a system-wide change."},
+  {cat:"Background Behavior", id:"force-stop", label:"Force-stop an app right now", risk:"low", needsPackage:true,
+   cmdTpl:"adb shell am force-stop {pkg}", revertTpl:"",
+   note:"One-off: kills the process immediately. Not a persistent setting \u2014 just reopen the app normally."},
+
+  {cat:"Storage & Cache", id:"trim-caches", label:"Trim every app's cache to free up space", risk:"low",
+   cmd:"adb shell pm trim-caches 999999999999", revert:"",
+   note:"Clears re-downloadable cached files system-wide. Doesn't touch logins or saved data."},
+  {cat:"Storage & Cache", id:"clear-cache-one", label:"Clear cache for one specific app", risk:"low", needsPackage:true,
+   cmdTpl:"adb shell pm clear --cache-only {pkg}", revertTpl:"",
+   note:"Cache only, not login/data. Support for --cache-only varies slightly by Android version."},
+
+  {cat:"Radios", id:"wifi-off", label:"Turn Wi-Fi off", risk:"low",
+   cmd:"adb shell svc wifi disable", revert:"adb shell svc wifi enable", note:"Handy as part of a scripted \u201clite mode.\u201d"},
+  {cat:"Radios", id:"data-off", label:"Turn mobile data off", risk:"low",
+   cmd:"adb shell svc data disable", revert:"adb shell svc data enable", note:"Same idea, for cellular data."},
+  {cat:"Radios", id:"wifi-scan", label:"Stop background Wi-Fi scanning used for location", risk:"low",
+   cmd:"adb shell settings put global wifi_scan_always_enabled 0", revert:"adb shell settings put global wifi_scan_always_enabled 1",
+   note:"Stops the radio waking up to scan for networks purely to improve location accuracy."},
+
+  {cat:"Haptics & Sound", id:"haptics-off", label:"Disable haptic feedback", risk:"low",
+   cmd:"adb shell settings put system haptic_feedback_enabled 0", revert:"adb shell settings put system haptic_feedback_enabled 1",
+   note:"Small, constant vibration-motor wakeups add up over a day of typing."},
+  {cat:"Haptics & Sound", id:"sfx-off", label:"Disable UI sound effects", risk:"low",
+   cmd:"adb shell settings put system sound_effects_enabled 0", revert:"adb shell settings put system sound_effects_enabled 1",
+   note:"Keyboard clicks, lock/unlock sounds, and similar."},
+];
+
+let cart = [];     // {id, label, cmd, revert}
+let bloatRows = SAMPLE_ROWS;
+
+/* ---------------- CSV parsing (RFC4180-aware) ---------------- */
+function parseCSV(text){
+  const rows=[]; let row=[]; let field=''; let inQuotes=false; let i=0; const len=text.length;
+  while(i<len){
+    const c=text[i];
+    if(inQuotes){
+      if(c==='"'){ if(text[i+1]==='"'){field+='"'; i+=2; continue;} inQuotes=false; i++; continue; }
+      field+=c; i++; continue;
+    } else {
+      if(c==='"'){ inQuotes=true; i++; continue; }
+      if(c===','){ row.push(field); field=''; i++; continue; }
+      if(c==='\r'){ i++; continue; }
+      if(c==='\n'){ row.push(field); rows.push(row); row=[]; field=''; i++; continue; }
+      field+=c; i++; continue;
+    }
+  }
+  if(field.length>0 || row.length>0){ row.push(field); rows.push(row); }
+  return rows;
+}
+
+function csvToRows(text){
+  const raw = parseCSV(text).filter(r => r.length>1 || (r.length===1 && r[0]!==''));
+  if(raw.length<2) return [];
+  const headers = raw[0].map(h=>h.trim());
+  const idx = name => headers.indexOf(name);
+  const out = [];
+  for(let r=1;r<raw.length;r++){
+    const row = raw[r];
+    if(row.length<2) continue;
+    out.push({
+      pkg: row[idx("Package Name")] || "",
+      type: row[idx("App Type")] || "",
+      desc: row[idx("What It Does")] || "",
+      verdict: row[idx("Can Be Uninstalled?")] || "Unknown",
+      action: row[idx("Recommended Action")] || "",
+      cmd: row[idx("Suggested ADB Command")] || "",
+      link: row[idx("Manual Lookup Link")] || "",
+    });
+  }
+  return out;
+}
+
+document.getElementById('csvInput').addEventListener('change', function(e){
+  const file = e.target.files[0];
+  if(!file) return;
+  const reader = new FileReader();
+  reader.onload = function(ev){
+    try{
+      const rows = csvToRows(ev.target.result);
+      if(rows.length===0){
+        document.getElementById('csvStatus').textContent = "Couldn't find any rows in that file \u2014 is it the CSV from adb_debloat_analyzer.py?";
+        return;
+      }
+      bloatRows = rows;
+      document.getElementById('csvStatus').textContent = `Loaded ${rows.length} packages from ${file.name}.`;
+      renderBloatRows();
+    }catch(err){
+      document.getElementById('csvStatus').textContent = "Couldn't parse that file as CSV.";
+    }
+  };
+  reader.readAsText(file);
+});
+
+/* ---------------- rendering ---------------- */
+function escapeHtml(s){
+  return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+
+function renderBloatRows(){
+  const tbody = document.getElementById('bloatRows');
+  tbody.innerHTML = bloatRows.map((r,i) => {
+    const cartId = 'bloat-'+i;
+    const inCart = cart.some(c=>c.id===cartId);
+    let actionHtml;
+    if(r.verdict==="Yes" || r.verdict==="Caution"){
+      actionHtml = `<button class="add-btn ${inCart?'added':''}" data-bloat-idx="${i}" ${inCart?'disabled':''}>${inCart?'Added':'+ Add'}</button>`;
+    } else if(r.verdict==="No"){
+      actionHtml = `<span class="blocked-label">Blocked</span>`;
+    } else {
+      actionHtml = r.link ? `<a class="link-btn" href="${escapeHtml(r.link)}" target="_blank" rel="noopener">Look up \u2197</a>` : `<span class="blocked-label">\u2014</span>`;
+    }
+    return `<tr>
+      <td><div class="pkg-name">${escapeHtml(r.pkg)}</div><div class="pkg-type">${escapeHtml(r.type)}</div></td>
+      <td class="desc-cell">${escapeHtml(r.desc)}</td>
+      <td><span class="verdict ${escapeHtml(r.verdict)}">${escapeHtml(r.verdict)}</span></td>
+      <td>${actionHtml}</td>
+    </tr>`;
+  }).join('');
+
+  tbody.querySelectorAll('[data-bloat-idx]').forEach(btn=>{
+    btn.addEventListener('click', () => {
+      const idx = parseInt(btn.getAttribute('data-bloat-idx'),10);
+      const r = bloatRows[idx];
+      addToCart({id:'bloat-'+idx, label:`${r.action}: ${r.pkg}`, cmd:r.cmd, revert: r.action==="Disable" ? r.cmd.replace('disable-user','enable') : ''});
+      renderBloatRows();
+    });
+  });
+}
+
+function renderTweaks(){
+  const container = document.getElementById('tweakList');
+  let html = ''; let lastCat = null;
+  TWEAKS.forEach(t=>{
+    if(t.cat!==lastCat){ html += `<div class="cat-label">${escapeHtml(t.cat)}</div>`; lastCat = t.cat; }
+    const inCart = cart.some(c=>c.id===t.id) && !t.needsPackage;
+    if(t.needsPackage){
+      html += `<div class="tweak-card">
+        <div class="tweak-main">
+          <p class="tweak-title"><span class="diamond ${t.risk}"></span>${escapeHtml(t.label)}</p>
+          <p class="tweak-note">${escapeHtml(t.note)}</p>
+          <input type="text" class="pkg-input" placeholder="package.name.here" data-tweak-id="${t.id}">
+        </div>
+        <div class="tweak-action">
+          <button class="add-btn" data-add-templated="${t.id}">+ Add</button>
+        </div>
+      </div>`;
+    } else {
+      html += `<div class="tweak-card">
+        <div class="tweak-main">
+          <p class="tweak-title"><span class="diamond ${t.risk}"></span>${escapeHtml(t.label)}</p>
+          <p class="tweak-note">${escapeHtml(t.note)}</p>
+          <p class="tweak-cmd">${escapeHtml(t.cmd)}</p>
+        </div>
+        <div class="tweak-action">
+          <button class="add-btn ${inCart?'added':''}" data-add-fixed="${t.id}" ${inCart?'disabled':''}>${inCart?'Added':'+ Add'}</button>
+        </div>
+      </div>`;
+    }
+  });
+  container.innerHTML = html;
+
+  container.querySelectorAll('[data-add-fixed]').forEach(btn=>{
+    btn.addEventListener('click', ()=>{
+      const t = TWEAKS.find(x=>x.id===btn.getAttribute('data-add-fixed'));
+      addToCart({id:t.id, label:t.label, cmd:t.cmd, revert:t.revert||''});
+      renderTweaks();
+    });
+  });
+  container.querySelectorAll('[data-add-templated]').forEach(btn=>{
+    btn.addEventListener('click', ()=>{
+      const id = btn.getAttribute('data-add-templated');
+      const t = TWEAKS.find(x=>x.id===id);
+      const input = container.querySelector(`[data-tweak-id="${id}"]`);
+      const pkg = (input.value||'').trim();
+      if(!pkg){ input.focus(); input.style.borderColor = 'var(--danger)'; return; }
+      input.style.borderColor = 'var(--line)';
+      const cartId = id+':'+pkg;
+      if(cart.some(c=>c.id===cartId)) return;
+      addToCart({id:cartId, label:`${t.label} \u2014 ${pkg}`, cmd:t.cmdTpl.replace('{pkg}',pkg), revert:(t.revertTpl||'').replace('{pkg}',pkg)});
+      input.value='';
+    });
+  });
+}
+
+function addToCart(item){
+  if(cart.some(c=>c.id===item.id)) return;
+  cart.push(item);
+  renderCart();
+}
+function removeFromCart(id){
+  cart = cart.filter(c=>c.id!==id);
+  renderCart();
+  renderBloatRows();
+  renderTweaks();
+}
+
+function renderCart(){
+  const wrap = document.getElementById('cartItems');
+  document.getElementById('cartCount').textContent = `${cart.length} item${cart.length===1?'':'s'}`;
+  if(cart.length===0){
+    wrap.innerHTML = `<div class="cart-empty">Nothing added yet. Click any + button on the left to start building your script.</div>`;
+  } else {
+    wrap.innerHTML = cart.map(c=>`
+      <div class="cart-item">
+        <div class="cart-item-text">
+          <div class="cart-item-label">${escapeHtml(c.label)}</div>
+          <div class="cart-item-cmd">${escapeHtml(c.cmd)}</div>
+        </div>
+        <button class="remove-btn" data-remove="${escapeHtml(c.id)}" aria-label="Remove">\u00d7</button>
+      </div>`).join('');
+    wrap.querySelectorAll('[data-remove]').forEach(btn=>{
+      btn.addEventListener('click', ()=> removeFromCart(btn.getAttribute('data-remove')));
+    });
+  }
+  document.getElementById('scriptPreview').value = buildScriptText('#');
+}
+
+function buildScriptText(commentChar){
+  const lines = [];
+  lines.push(`${commentChar} Generated by ADB Build Station on ${new Date().toISOString().slice(0,10)}`);
+  lines.push(`${commentChar} Review every line before running. Requires adb on your PATH and a connected, authorized device.`);
+  lines.push('');
+  if(cart.length===0){
+    lines.push(`${commentChar} (empty \u2014 add items first)`);
+    return lines.join('\n');
+  }
+  cart.forEach(c=>{
+    lines.push(`${commentChar} ${c.label}`);
+    lines.push(c.cmd);
+    lines.push('');
+  });
+  const reverts = cart.filter(c=>c.revert);
+  if(reverts.length){
+    lines.push(`${commentChar} ---- To undo the reversible items above, run: ----`);
+    reverts.forEach(c=> lines.push(`${commentChar} ${c.revert}`));
+  }
+  return lines.join('\n');
+}
+
+function download(filename, content){
+  const blob = new Blob([content], {type:'text/plain'});
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url; a.download = filename;
+  document.body.appendChild(a); a.click(); document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+}
+
+document.getElementById('copyBtn').addEventListener('click', async ()=>{
+  const text = document.getElementById('scriptPreview').value;
+  try{
+    await navigator.clipboard.writeText(text);
+    document.getElementById('copyMsg').textContent = 'Copied.';
+  }catch(e){
+    document.getElementById('copyMsg').textContent = 'Could not copy automatically \u2014 select the text above and copy manually.';
+  }
+  setTimeout(()=>{ document.getElementById('copyMsg').textContent=''; }, 2200);
+});
+document.getElementById('clearBtn').addEventListener('click', ()=>{
+  cart = []; renderCart(); renderBloatRows(); renderTweaks();
+});
+document.getElementById('dlSh').addEventListener('click', ()=>{
+  const body = buildScriptText('#');
+  download('adb_build_station.sh', `#!/usr/bin/env bash\n${body}\necho "Done."\n`);
+});
+document.getElementById('dlBat').addEventListener('click', ()=>{
+  const body = buildScriptText('REM').replace(/\n/g,'\r\n');
+  download('adb_build_station.bat', `@echo off\r\n${body}\r\necho Done.\r\npause\r\n`);
+});
+
+renderBloatRows();
+renderTweaks();
+renderCart();
+</script>
+</body>
+</html>
