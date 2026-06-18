@@ -1,5 +1,15 @@
-# ADB Debloat & Toolkit
-Why? Because i'm lazy
+# ADB Debloat & Lightening Toolkit
+
+> **v1.1 update:** `apply` now re-runs the decision tree against your device's live state
+> at execution time instead of trusting the verdict text stored in the CSV. Practically,
+> this closes two real gaps from v1.0: hand-editing a row's verdict in the file (or in
+> Excel) no longer has any effect, and a CSV from an older scan/different device is
+> handled safely (packages no longer installed are skipped with a clear note) rather than
+> blindly trusted. Also fixed: a failure-detection bug where a failed `pm uninstall` could
+> be logged as a success, a CSV-reading bug triggered by Excel's UTF-8 BOM, and a couple of
+> interface bugs in the HTML tool (typing into one tweak's box could get wiped by clicking
+> + on an unrelated one; a stale "Added" badge could stick to the wrong row after importing
+> a new CSV). Full details at the bottom of this file.
 
 Two files that work together:
 
@@ -57,13 +67,22 @@ chmod +x adb_build_station.sh && ./adb_build_station.sh
 Want the analyzer to act directly instead of going through the HTML tool?
 
 ```bash
-python3 adb_debloat_analyzer.py apply --csv adb_package_report_*.csv
+python3 adb_debloat_analyzer.py apply --csv adb_package_report_*.csv --dry-run   # preview first
+python3 adb_debloat_analyzer.py apply --csv adb_package_report_*.csv            # then for real
 ```
 
-This walks through every row marked **Yes** one at a time, shows you the description, and asks
-`Proceed? [y/N/q]` before touching anything. Add `-y` to skip the prompts once you trust the
-output, and `--include-caution` to also act on **Caution** rows (always via *disable*, never
-*uninstall*, regardless of what flags you pass).
+`apply` only reads the **Package Name** column from the CSV — everything else (the verdict,
+the command, whether it's still even installed) is re-derived fresh from the device and the
+database at the moment you run it, not trusted from the file. In practice this means:
+deleting a row to keep that package is fully respected; hand-editing a verdict in the file
+does nothing; and a CSV from an older scan, or a different device, is handled safely
+(packages no longer present are skipped with an explanation instead of failing oddly).
+
+It walks through every remaining eligible row one at a time, shows you the description, and
+asks `Proceed? [y/N/q]` before touching anything. Useful flags: `--dry-run` to see exactly
+what would happen with zero risk, `-y`/`--yes` to skip the prompts once you trust the output,
+and `--include-caution` to also act on rows currently re-classified as **Caution** (always
+via *disable*, never *uninstall*, regardless of what flags you pass).
 
 ## The decision tree
 
@@ -144,3 +163,45 @@ any script you generate.
 - This tool only acts on the phone connected via `adb` — it never sends your package list,
   CSV, or any phone data anywhere. `--update-db` is the only network call the script makes,
   and it only downloads (never uploads anything).
+
+## v1.1 changelog (debugging pass)
+
+Found by deliberately re-reviewing the v1.0 code adversarially rather than just re-confirming
+it worked, then verified with a mock `adb` and a headless DOM test before shipping.
+
+**`adb_debloat_analyzer.py`**
+- `apply` re-derives each package's verdict live (device + database) instead of trusting the
+  CSV's verdict column. v1.0 only blocked the ~18 packages on the hard-coded safety list from
+  a hand-edited escalation; anything classified "Unsafe" purely by the community database
+  wasn't actually protected at this layer. Also fixes CSV staleness (a different device, or
+  packages already removed since the scan) by checking what's actually installed right now.
+- Fixed a failure-detection bug: `pm uninstall` can return exit code 0 while printing
+  `Failure [...]` as its own result text. v1.0 only checked the exit code, so this could be
+  logged as a success. Now checked explicitly.
+- Fixed a CSV-reading bug: opening the report in Excel and re-saving (the expected way to
+  remove rows you want to keep) can add a UTF-8 BOM on Windows, which silently broke every
+  row's "Package Name" lookup under plain `utf-8` decoding. Now reads with `utf-8-sig`.
+- Added a `subprocess.TimeoutExpired` handler — a hanging/flaky USB connection previously
+  crashed with a raw traceback instead of a clean error.
+- `--system-only` and `--user-only` together used to silently produce zero results; they're
+  now a proper mutually-exclusive argparse group.
+- `scan` now warns explicitly if it finds 0 packages instead of writing an empty CSV quietly.
+- A "Caution" package that's already disabled no longer re-suggests the same disable command.
+- Added `--dry-run` to `apply`, and an upfront list of everything queued before the per-item
+  prompts start.
+
+**`performance_toolkit.html`**
+- Adding or removing a tweak used to fully re-render the tweaks panel, which destroyed and
+  recreated every input field — so typing a package name into one tweak's box, then clicking
+  + on a *different*, unrelated tweak, silently erased what you'd typed. Fixed by updating
+  just the one button that changed instead of the whole panel.
+- Bloat-row cart entries were keyed by table row position, not package name. Import a new CSV
+  and whatever package landed in the same row index as a previous selection would incorrectly
+  inherit its "Added" badge. Fixed by keying on the package name itself.
+- Added format validation before trusting anything into the generated script: a package name
+  typed into a templated tweak must actually look like `com.example.app`, and a command
+  imported from the CSV must match the exact shape this toolkit generates. Either one failing
+  validation is rejected with an explanation instead of silently flowing into a script you
+  might run.
+- A CSV missing the expected "Package Name" column now shows a clear error instead of
+  silently importing a table of blank rows.

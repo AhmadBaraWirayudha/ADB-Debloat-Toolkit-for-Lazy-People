@@ -84,6 +84,7 @@
   .tweak-cmd{font-family:var(--mono);font-size:.72rem;color:var(--text-faint);margin-top:6px;word-break:break-all;}
   .pkg-input{font-family:var(--mono);font-size:.76rem;background:var(--bg);border:1px solid var(--line);color:var(--text);padding:6px 9px;border-radius:6px;margin-top:8px;width:100%;max-width:260px;}
   .pkg-input:focus{outline:2px solid var(--accent-line);outline-offset:1px;}
+  .field-msg{display:block;font-size:.72rem;color:var(--danger);margin-top:4px;min-height:14px;}
   .tweak-action{flex:none;display:flex;flex-direction:column;align-items:flex-end;gap:6px;padding-top:1px;}
 
   /* ---------- cart ---------- */
@@ -272,6 +273,7 @@ const TWEAKS = [
 
 let cart = [];     // {id, label, cmd, revert}
 let bloatRows = SAMPLE_ROWS;
+const PKG_NAME_RE = /^[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)+$/;
 
 /* ---------------- CSV parsing (RFC4180-aware) ---------------- */
 function parseCSV(text){
@@ -294,9 +296,16 @@ function parseCSV(text){
 }
 
 function csvToRows(text){
+  // Defensive: a UTF-8 BOM (common after Excel re-saves a CSV on Windows)
+  // should already be stripped by the browser's text decoding, but strip
+  // it explicitly too rather than depend on that.
+  if(text.charCodeAt(0) === 0xFEFF) text = text.slice(1);
   const raw = parseCSV(text).filter(r => r.length>1 || (r.length===1 && r[0]!==''));
   if(raw.length<2) return [];
   const headers = raw[0].map(h=>h.trim());
+  if(headers.indexOf("Package Name") === -1){
+    throw new Error("This doesn't look like a report from adb_debloat_analyzer.py \u2014 no 'Package Name' column found.");
+  }
   const idx = name => headers.indexOf(name);
   const out = [];
   for(let r=1;r<raw.length;r++){
@@ -312,7 +321,7 @@ function csvToRows(text){
       link: row[idx("Manual Lookup Link")] || "",
     });
   }
-  return out;
+  return out.filter(r => r.pkg);
 }
 
 document.getElementById('csvInput').addEventListener('change', function(e){
@@ -330,7 +339,7 @@ document.getElementById('csvInput').addEventListener('change', function(e){
       document.getElementById('csvStatus').textContent = `Loaded ${rows.length} packages from ${file.name}.`;
       renderBloatRows();
     }catch(err){
-      document.getElementById('csvStatus').textContent = "Couldn't parse that file as CSV.";
+      document.getElementById('csvStatus').textContent = err.message || "Couldn't parse that file as CSV.";
     }
   };
   reader.readAsText(file);
@@ -341,14 +350,22 @@ function escapeHtml(s){
   return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 }
 
+// Only trust commands that match exactly what adb_debloat_analyzer.py
+// generates. If a CSV cell was hand-edited into something else, refuse to
+// fold it into a script rather than trusting arbitrary text blindly.
+const SAFE_PKG = "[A-Za-z][A-Za-z0-9_]*(?:\\.[A-Za-z][A-Za-z0-9_]*)+";
+const SAFE_BLOAT_CMD_RE = new RegExp("^adb shell pm (?:uninstall|disable-user) --user 0 " + SAFE_PKG + "$");
+
 function renderBloatRows(){
   const tbody = document.getElementById('bloatRows');
-  tbody.innerHTML = bloatRows.map((r,i) => {
-    const cartId = 'bloat-'+i;
+  // Index by package name, not array position, so an "Added" state never
+  // sticks to the wrong row after a fresh CSV import re-shuffles the list.
+  tbody.innerHTML = bloatRows.map((r) => {
+    const cartId = 'bloat-'+r.pkg;
     const inCart = cart.some(c=>c.id===cartId);
     let actionHtml;
     if(r.verdict==="Yes" || r.verdict==="Caution"){
-      actionHtml = `<button class="add-btn ${inCart?'added':''}" data-bloat-idx="${i}" ${inCart?'disabled':''}>${inCart?'Added':'+ Add'}</button>`;
+      actionHtml = `<button class="add-btn ${inCart?'added':''}" data-bloat-pkg="${escapeHtml(r.pkg)}" ${inCart?'disabled':''}>${inCart?'Added':'+ Add'}</button>`;
     } else if(r.verdict==="No"){
       actionHtml = `<span class="blocked-label">Blocked</span>`;
     } else {
@@ -362,12 +379,18 @@ function renderBloatRows(){
     </tr>`;
   }).join('');
 
-  tbody.querySelectorAll('[data-bloat-idx]').forEach(btn=>{
+  tbody.querySelectorAll('[data-bloat-pkg]').forEach(btn=>{
     btn.addEventListener('click', () => {
-      const idx = parseInt(btn.getAttribute('data-bloat-idx'),10);
-      const r = bloatRows[idx];
-      addToCart({id:'bloat-'+idx, label:`${r.action}: ${r.pkg}`, cmd:r.cmd, revert: r.action==="Disable" ? r.cmd.replace('disable-user','enable') : ''});
-      renderBloatRows();
+      const pkg = btn.getAttribute('data-bloat-pkg');
+      const r = bloatRows.find(x=>x.pkg===pkg);
+      if(!r) return;
+      if(!SAFE_BLOAT_CMD_RE.test(r.cmd)){
+        document.getElementById('csvStatus').textContent =
+          `Skipped ${pkg}: the command in that CSV row doesn't look like a normal adb pm command, so it wasn't added. Check that cell by hand.`;
+        return;
+      }
+      addToCart({id:'bloat-'+r.pkg, label:`${r.action}: ${r.pkg}`, cmd:r.cmd, revert: r.action==="Disable" ? r.cmd.replace('disable-user','enable') : ''});
+      btn.disabled = true; btn.textContent = 'Added'; btn.classList.add('added');
     });
   });
 }
@@ -384,6 +407,7 @@ function renderTweaks(){
           <p class="tweak-title"><span class="diamond ${t.risk}"></span>${escapeHtml(t.label)}</p>
           <p class="tweak-note">${escapeHtml(t.note)}</p>
           <input type="text" class="pkg-input" placeholder="package.name.here" data-tweak-id="${t.id}">
+          <span class="field-msg" data-msg-for="${t.id}"></span>
         </div>
         <div class="tweak-action">
           <button class="add-btn" data-add-templated="${t.id}">+ Add</button>
@@ -408,7 +432,10 @@ function renderTweaks(){
     btn.addEventListener('click', ()=>{
       const t = TWEAKS.find(x=>x.id===btn.getAttribute('data-add-fixed'));
       addToCart({id:t.id, label:t.label, cmd:t.cmd, revert:t.revert||''});
-      renderTweaks();
+      // Targeted update only - a full renderTweaks() here would blow away
+      // anything the user is mid-typing into a *different* tweak's package
+      // name field, since innerHTML recreates every input from scratch.
+      setFixedButtonState(t.id, true);
     });
   });
   container.querySelectorAll('[data-add-templated]').forEach(btn=>{
@@ -416,15 +443,38 @@ function renderTweaks(){
       const id = btn.getAttribute('data-add-templated');
       const t = TWEAKS.find(x=>x.id===id);
       const input = container.querySelector(`[data-tweak-id="${id}"]`);
+      const msg = container.querySelector(`[data-msg-for="${id}"]`);
       const pkg = (input.value||'').trim();
-      if(!pkg){ input.focus(); input.style.borderColor = 'var(--danger)'; return; }
-      input.style.borderColor = 'var(--line)';
+      if(!pkg){
+        input.focus(); msg.textContent = 'Type a package name first.';
+        return;
+      }
+      if(!PKG_NAME_RE.test(pkg)){
+        input.focus();
+        msg.textContent = "Doesn't look like a package name \u2014 expected something like com.example.app.";
+        return;
+      }
       const cartId = id+':'+pkg;
-      if(cart.some(c=>c.id===cartId)) return;
+      if(cart.some(c=>c.id===cartId)){ msg.textContent = 'Already added.'; return; }
+      msg.textContent = '';
       addToCart({id:cartId, label:`${t.label} \u2014 ${pkg}`, cmd:t.cmdTpl.replace('{pkg}',pkg), revert:(t.revertTpl||'').replace('{pkg}',pkg)});
       input.value='';
     });
   });
+}
+
+// Updates one fixed tweak's button in place (Added/disabled <-> + Add) without
+// touching any other element - in particular, without clobbering whatever a
+// user might currently be typing into an unrelated templated input.
+function setFixedButtonState(id, added){
+  const btn = document.querySelector(`[data-add-fixed="${id}"]`);
+  if(!btn) return;
+  btn.disabled = added;
+  btn.textContent = added ? 'Added' : '+ Add';
+  btn.classList.toggle('added', added);
+}
+function resetAllFixedButtons(){
+  TWEAKS.forEach(t=>{ if(!t.needsPackage) setFixedButtonState(t.id, false); });
 }
 
 function addToCart(item){
@@ -435,8 +485,8 @@ function addToCart(item){
 function removeFromCart(id){
   cart = cart.filter(c=>c.id!==id);
   renderCart();
-  renderBloatRows();
-  renderTweaks();
+  renderBloatRows();          // safe: this table has no live input fields
+  setFixedButtonState(id, false);  // no-op unless id matches a fixed tweak
 }
 
 function renderCart(){
@@ -502,7 +552,7 @@ document.getElementById('copyBtn').addEventListener('click', async ()=>{
   setTimeout(()=>{ document.getElementById('copyMsg').textContent=''; }, 2200);
 });
 document.getElementById('clearBtn').addEventListener('click', ()=>{
-  cart = []; renderCart(); renderBloatRows(); renderTweaks();
+  cart = []; renderCart(); renderBloatRows(); resetAllFixedButtons();
 });
 document.getElementById('dlSh').addEventListener('click', ()=>{
   const body = buildScriptText('#');

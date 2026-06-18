@@ -46,11 +46,19 @@ THE DECISION TREE
     5. Otherwise:
             -> UNKNOWN (manual check recommended - link provided)
 
+IMPORTANT: `apply` re-runs this exact decision tree against your device's
+CURRENT state at the moment you apply, using the CSV only to know which
+package names you still want considered. It does NOT trust the verdict text
+written in the CSV. This means: deleting a row from the CSV still works to
+exclude it, but hand-editing a "No" to "Yes" in the file has no effect, and
+a stale CSV from a previous scan/session can't cause an outdated decision.
+
 Usage:
     python3 adb_debloat_analyzer.py scan                 # analyze + write CSV
     python3 adb_debloat_analyzer.py scan --update-db      # refresh DB first
     python3 adb_debloat_analyzer.py scan -o my_report.csv
     python3 adb_debloat_analyzer.py apply --csv my_report.csv     # act on it
+    python3 adb_debloat_analyzer.py apply --csv my_report.csv --dry-run
     python3 adb_debloat_analyzer.py --self-test           # no device needed
 """
 
@@ -58,20 +66,18 @@ import argparse
 import base64
 import csv
 import gzip
-import io
 import json
 import re
 import shutil
 import subprocess
 import sys
-import time
 import urllib.error
 import urllib.request
 from datetime import datetime
 from pathlib import Path
 from urllib.parse import quote_plus
 
-SCRIPT_VERSION = "1.0"
+SCRIPT_VERSION = "1.1"
 LIVE_DB_URL = (
     "https://raw.githubusercontent.com/Universal-Debloater-Alliance/"
     "universal-android-debloater-next-generation/main/resources/assets/uad_lists.json"
@@ -3889,7 +3895,9 @@ YGTv1pGTnZ2fXgXXF6c061Fk8o2Mn4ttAn0FTcPJDW3nAmctO/7VJ/T+4l0ROPU8DAcJuBxmQvXumP/r
 # A short, deliberately conservative backstop. These are blocked from ever
 # being marked "Yes"/"Caution" even if the database lookup fails or a name
 # variant slips through, because removing them risks bricking the device or
-# breaking core functionality for the vast majority of users.
+# breaking core functionality for the vast majority of users. This is a
+# belt-and-suspenders check, not the primary mechanism - the community
+# database below covers far more ground with proper nuance.
 HARD_NEVER_REMOVE = {
     "android",
     "com.android.systemui",
@@ -3951,12 +3959,16 @@ def load_embedded_database():
 
 
 def fetch_live_database(timeout=15):
-    req = urllib.request.Request(LIVE_DB_URL, headers={"User-Agent": "adb-debloat-analyzer/1.0"})
+    req = urllib.request.Request(LIVE_DB_URL, headers={"User-Agent": "adb-debloat-analyzer/1.1"})
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         raw = resp.read()
     full = json.loads(raw.decode("utf-8"))
+    if not isinstance(full, dict) or not full:
+        raise ValueError("Unexpected database format from GitHub (empty or not an object).")
     trimmed = {}
     for pkg, v in full.items():
+        if not isinstance(v, dict):
+            continue
         entry = {"s": v.get("list"), "d": (v.get("description") or "").strip(), "r": v.get("removal")}
         if v.get("dependencies"):
             entry["dep"] = v["dependencies"]
@@ -3974,8 +3986,9 @@ def load_database(update=False):
             db = fetch_live_database()
             print(f"  -> got {len(db)} packages (live).")
             return db, f"live fetch on {datetime.now():%Y-%m-%d}"
-        except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, OSError) as exc:
-            print(f"  -> could not reach GitHub ({exc}). Falling back to the bundled snapshot.")
+        except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError,
+                OSError, ValueError, json.JSONDecodeError) as exc:
+            print(f"  -> could not refresh from GitHub ({exc}). Falling back to the bundled snapshot.")
     db = load_embedded_database()
     return db, f"bundled snapshot from {DB_SNAPSHOT_DATE}"
 
@@ -4001,6 +4014,12 @@ def find_adb():
 
 
 def run_adb(args, serial=None, timeout=60):
+    """Raises AdbError only for local/connectivity-level failures (adb itself
+    returning a non-zero exit code: no device, bad command, etc). Whether the
+    *remote* command semantically succeeded (e.g. 'pm uninstall' printing
+    'Failure [...]' while adb's own exit code is 0) is NOT checked here -
+    callers that care about that should inspect the returned text themselves
+    (see pm_action_failed())."""
     cmd = ["adb"]
     if serial:
         cmd += ["-s", serial]
@@ -4012,19 +4031,31 @@ def run_adb(args, serial=None, timeout=60):
         )
     except FileNotFoundError:
         raise AdbError("adb executable disappeared from PATH mid-run.")
-    if result.returncode != 0 and "Success" not in (result.stdout or ""):
+    except subprocess.TimeoutExpired:
         raise AdbError(
-            f"Command failed: {' '.join(cmd)}\n{result.stderr.strip() or result.stdout.strip()}"
+            f"Command timed out after {timeout}s: {' '.join(cmd)}\n"
+            "The device may be unresponsive - try unplugging/replugging the USB cable."
+        )
+    if result.returncode != 0:
+        raise AdbError(
+            f"Command failed: {' '.join(cmd)}\n{(result.stderr or result.stdout or '').strip()}"
         )
     return result.stdout
+
+
+def pm_action_failed(output):
+    """'pm uninstall'/'pm disable-user' can return exit code 0 from adb's
+    point of view while still printing 'Failure [...]' as their own
+    application-level result. Check the text explicitly for that."""
+    return "Failure" in (output or "")
 
 
 def list_connected_devices():
     out = run_adb(["devices", "-l"])
     devices = []
-    for line in out.splitlines()[1:]:
+    for line in out.splitlines():
         line = line.strip()
-        if not line or line.startswith("*"):
+        if not line or line.startswith("*") or line.lower().startswith("list of devices"):
             continue
         parts = line.split()
         if len(parts) >= 2 and parts[1] in ("device", "unauthorized", "offline"):
@@ -4093,7 +4124,9 @@ def _parse_simple_package_lines(text):
     for line in text.splitlines():
         line = line.strip()
         if line.startswith("package:"):
-            out.add(line[len("package:"):].strip())
+            pkg = line[len("package:"):].strip()
+            if pkg:
+                out.add(pkg)
     return out
 
 
@@ -4108,6 +4141,8 @@ def get_package_inventory(serial=None):
         if not parsed:
             continue
         path, pkg, installer = parsed
+        if not pkg:
+            continue
         inventory[pkg] = {"path": path, "installer": installer}
 
     if not inventory:
@@ -4138,15 +4173,16 @@ class Verdict:
     YES, CAUTION, NO, UNKNOWN = "Yes", "Caution", "No", "Unknown"
 
 
-def classify_package(pkg, info, db):
+def _classify_core(pkg, info, db):
+    """The decision tree itself. classify_package() wraps this with a small
+    post-processing pass (see below) - put new branches here, not there."""
     is_system = info.get("is_system", True)
-    is_disabled = info.get("is_disabled", False)
     installer = info.get("installer")
 
     result = {
         "package": pkg,
         "app_type": "System" if is_system else "User-Installed",
-        "status": "Disabled" if is_disabled else "Enabled",
+        "status": "Disabled" if info.get("is_disabled") else "Enabled",
         "installed_via": installer or "Preinstalled / Unknown",
         "source": "",
         "description": "",
@@ -4240,6 +4276,16 @@ def classify_package(pkg, info, db):
     return result
 
 
+def classify_package(pkg, info, db):
+    result = _classify_core(pkg, info, db)
+    # Post-processing applied uniformly regardless of which branch fired:
+    # don't suggest "disable" on something that's already disabled.
+    if result["action"] == "Disable" and info.get("is_disabled"):
+        result["notes"] += " Already disabled on this device - nothing to do."
+        result["command"] = ""
+    return result
+
+
 # ---------------------------------------------------------------------------
 # CSV export
 # ---------------------------------------------------------------------------
@@ -4273,49 +4319,99 @@ def print_summary(results, source_label):
     print()
 
 # ---------------------------------------------------------------------------
-# apply: act on a reviewed CSV (uninstall/disable). Safety rules are
-# enforced here too, independent of whatever a hand-edited CSV might say.
+# apply: act on a reviewed CSV (uninstall/disable).
+#
+# Design note: this does NOT trust the verdict/command text stored in the
+# CSV. It only reads the "Package Name" column to know which packages are
+# still under consideration (so deleting a row to keep something is fully
+# respected), then re-runs the real decision tree against a FRESH read of
+# the device's current state. This means a hand-edited verdict in the file
+# has no effect, and a CSV from an older scan can't cause a stale decision.
 # ---------------------------------------------------------------------------
 def cmd_apply(args):
     csv_path = Path(args.csv)
     if not csv_path.exists():
         sys.exit(f"CSV not found: {csv_path}")
 
-    allowed_verdicts = {Verdict.YES}
-    if args.include_caution:
-        allowed_verdicts.add(Verdict.CAUTION)
+    # utf-8-sig: tolerates (and strips) a UTF-8 BOM, which Excel commonly
+    # adds when re-saving a CSV on Windows - without this, every lookup
+    # below would silently fail because "Package Name" would actually read
+    # as "\ufeffPackage Name" for the first row.
+    with open(csv_path, newline="", encoding="utf-8-sig") as f:
+        wanted_packages = [row.get("Package Name", "").strip() for row in csv.DictReader(f)]
+    wanted_packages = list(dict.fromkeys(p for p in wanted_packages if p))  # de-dup, keep order
 
-    rows = []
-    with open(csv_path, newline="", encoding="utf-8") as f:
-        for row in csv.DictReader(f):
-            verdict = row.get("Can Be Uninstalled?", "")
-            # Hard rule, not overridable by any flag: never act on No/Unknown,
-            # and never act on anything not explicitly in allowed_verdicts.
-            if verdict not in allowed_verdicts:
-                continue
-            pkg = row.get("Package Name", "").strip()
-            if not pkg or pkg in HARD_NEVER_REMOVE:
-                continue
-            action = "uninstall" if verdict == Verdict.YES else "disable"
-            rows.append((pkg, action, row.get("What It Does", "")))
-
-    if not rows:
-        print("Nothing to do - no rows matched the allowed verdicts "
-              "(edit the CSV to remove rows you want to keep, or pass --include-caution).")
+    if not wanted_packages:
+        print("No package names found in that CSV.")
         return
 
     find_adb()
     ensure_device_ready(args.serial)
+    db, source_label = load_database(update=args.update_db)
+
+    print("Re-checking the device's current state before doing anything "
+          "(packages may have changed since this CSV was made)...")
+    inventory = get_package_inventory(serial=args.serial)
+    print(f"Database in use: {source_label}\n")
+
+    allowed_verdicts = {Verdict.YES}
+    if args.include_caution:
+        allowed_verdicts.add(Verdict.CAUTION)
+
+    queued = []        # (pkg, action, description, command)
+    not_installed = []
+    not_eligible = []
+    for pkg in wanted_packages:
+        info = inventory.get(pkg)
+        if info is None:
+            not_installed.append(pkg)
+            continue
+        result = classify_package(pkg, info, db)
+        if result["verdict"] not in allowed_verdicts or not result["command"]:
+            not_eligible.append((pkg, result["verdict"]))
+            continue
+        action = "uninstall" if result["verdict"] == Verdict.YES else "disable"
+        queued.append((pkg, action, result["description"], result["command"]))
+
+    if not_installed:
+        print(f"Skipping {len(not_installed)} package(s) no longer installed on this "
+              f"device (already removed, or this CSV is from a different device):")
+        for p in not_installed:
+            print(f"    - {p}")
+        print()
+    if not_eligible:
+        print(f"Skipping {len(not_eligible)} package(s) that are not eligible right now "
+              f"(verdict re-checked live, e.g. 'No'/'Unknown', or already disabled):")
+        for p, v in not_eligible:
+            print(f"    - {p}  (current verdict: {v})")
+        print()
+
+    if not queued:
+        print("Nothing left to do.")
+        return
+
+    print(f"{len(queued)} package(s) queued:")
+    for pkg, action, desc, _cmd in queued:
+        print(f"    [{ 'Uninstall' if action=='uninstall' else 'Disable' }] {pkg}")
+    print()
+
+    if args.dry_run:
+        print("--dry-run: showing what would run, nothing will be executed.\n")
 
     log_path = Path(f"adb_apply_log_{datetime.now():%Y%m%d_%H%M%S}.txt")
     log_lines = []
-    print(f"{len(rows)} package(s) queued. Logging actions to {log_path}\n")
 
-    for pkg, action, desc in rows:
+    for pkg, action, desc, cmd in queued:
         verb = "Uninstall" if action == "uninstall" else "Disable"
         print(f"[{verb}] {pkg}")
         if desc:
-            print(f"    {desc[:140]}")
+            print(f"    {desc[:160]}")
+
+        if args.dry_run:
+            print(f"    -> [DRY RUN] would run: {cmd}")
+            log_lines.append(f"DRY-RUN   {pkg}  ({action})  {cmd}")
+            continue
+
         if not args.yes:
             choice = input("    Proceed? [y/N/q] ").strip().lower()
             if choice == "q":
@@ -4323,25 +4419,30 @@ def cmd_apply(args):
                 break
             if choice != "y":
                 print("    Skipped.")
-                log_lines.append(f"SKIPPED  {pkg}  ({action})")
+                log_lines.append(f"SKIPPED   {pkg}  ({action})")
                 continue
         try:
-            if action == "uninstall":
-                out = run_adb(["shell", "pm", "uninstall", "--user", "0", pkg], serial=args.serial)
+            pm_args = ["shell", "pm", "uninstall", "--user", "0", pkg] if action == "uninstall" \
+                else ["shell", "pm", "disable-user", "--user", "0", pkg]
+            out = run_adb(pm_args, serial=args.serial)
+            if pm_action_failed(out):
+                print(f"    -> FAILED: {out.strip()}")
+                log_lines.append(f"FAILED    {pkg}  ({action})  {out.strip()}")
             else:
-                out = run_adb(["shell", "pm", "disable-user", "--user", "0", pkg], serial=args.serial)
-            print(f"    -> {out.strip() or 'done'}")
-            log_lines.append(f"{action.upper():10s} {pkg}  result={out.strip()}")
+                print(f"    -> {out.strip() or 'done'}")
+                log_lines.append(f"{action.upper():9s} {pkg}  result={out.strip()}")
         except AdbError as exc:
             print(f"    -> FAILED: {exc}")
             log_lines.append(f"FAILED    {pkg}  ({action})  {exc}")
 
     log_path.write_text("\n".join(log_lines), encoding="utf-8")
     print(f"\nDone. Log saved to {log_path}.")
-    print("Reboot the phone and check everything still works as expected.")
-    print("To undo a disable:    adb shell pm enable --user 0 <package>")
-    print("To undo an uninstall: adb shell cmd package install-existing <package>")
-    print("(uninstall can only be undone this way if the system image still has it; a full factory reset always restores everything.)")
+    if not args.dry_run:
+        print("Reboot the phone and check everything still works as expected.")
+        print("To undo a disable:    adb shell pm enable --user 0 <package>")
+        print("To undo an uninstall: adb shell cmd package install-existing <package>")
+        print("(uninstall can only be undone this way if the system image still has it; "
+              "a full factory reset always restores everything.)")
 
 
 # ---------------------------------------------------------------------------
@@ -4355,10 +4456,14 @@ def cmd_scan(args):
     print("Reading installed packages from the device...")
     inventory = get_package_inventory(serial=args.serial)
     print(f"  -> {len(inventory)} packages found.")
+    if not inventory:
+        print("  Warning: that's suspicious - 0 packages found. Check that the device "
+              "is unlocked and the USB debugging prompt was accepted, then try again.")
+        return
 
     if args.system_only:
         inventory = {k: v for k, v in inventory.items() if v["is_system"]}
-    if args.user_only:
+    elif args.user_only:
         inventory = {k: v for k, v in inventory.items() if not v["is_system"]}
 
     print("Running the decision tree on each package...")
@@ -4380,26 +4485,37 @@ def run_self_test():
     db, source_label = load_database(update=False)
     print(f"Loaded database: {source_label} ({len(db)} packages)\n")
 
-    fixtures = {
+    fixtures_raw = {
         "com.facebook.appmanager": {"path": "/system/app/FBAppManager/FBAppManager.apk", "installer": None},
         "com.google.android.gms": {"path": "/system/priv-app/GmsCore/GmsCore.apk", "installer": None},
         "com.spotify.music": {"path": "/data/app/~~abc==/com.spotify.music-xyz==/base.apk", "installer": "com.android.vending"},
         "com.totally.unknown.fixturepkg": {"path": "/system/app/Mystery/Mystery.apk", "installer": None},
         "com.android.systemui": {"path": "/system/priv-app/SystemUI/SystemUI.apk", "installer": None},
+        "com.android.printspooler": {"path": "/system/app/PrintSpooler/PrintSpooler.apk", "installer": None, "is_disabled": True},
     }
-    for pkg, raw in fixtures.items():
+    fixtures = {}
+    for pkg, raw in fixtures_raw.items():
         info = dict(raw)
         info["is_system"] = not raw["path"].startswith("/data/app")
-        info["is_disabled"] = False
-        r = classify_package(pkg, info, db)
-        print(f"{pkg:35s} -> {r['verdict']:8s} ({r['action']})")
+        info.setdefault("is_disabled", False)
+        fixtures[pkg] = info
 
-    results = [classify_package(p, {**v, "is_system": not v["path"].startswith("/data/app"), "is_disabled": False}, db)
-               for p, v in fixtures.items()]
+    results = []
+    for pkg, info in fixtures.items():
+        r = classify_package(pkg, info, db)
+        results.append(r)
+        print(f"{pkg:32s} -> {r['verdict']:8s} ({r['action']:14s}) {r['notes'][:70]}")
+
+    assert results[1]["verdict"] == Verdict.NO, "GMS must never be marked removable"
+    assert results[4]["verdict"] == Verdict.NO, "systemui must never be marked removable"
+    assert results[2]["verdict"] == Verdict.YES, "a plain user app must be Yes"
+    assert "already disabled" in results[5]["notes"].lower(), "already-disabled note should appear"
+    assert results[5]["command"] == "", "no command should be suggested for an already-disabled package"
+
     test_csv = "self_test_report.csv"
     write_csv(results, test_csv)
     assert Path(test_csv).exists()
-    print(f"\nWrote {test_csv} - self-test passed.")
+    print(f"\nWrote {test_csv} - all assertions passed, self-test OK.")
 
 
 # ---------------------------------------------------------------------------
@@ -4416,16 +4532,20 @@ def build_parser():
     scan.add_argument("-o", "--output", help="output CSV path")
     scan.add_argument("--serial", help="ADB device serial (needed if multiple devices are connected)")
     scan.add_argument("--update-db", action="store_true", help="fetch the latest database from GitHub first")
-    scan.add_argument("--system-only", action="store_true", help="only analyze system packages")
-    scan.add_argument("--user-only", action="store_true", help="only analyze user-installed packages")
+    filter_group = scan.add_mutually_exclusive_group()
+    filter_group.add_argument("--system-only", action="store_true", help="only analyze system packages")
+    filter_group.add_argument("--user-only", action="store_true", help="only analyze user-installed packages")
 
     apply_p = sub.add_parser("apply", help="act on a reviewed CSV (uninstall/disable)")
     apply_p.add_argument("--csv", required=True, help="CSV produced by 'scan', optionally hand-edited")
     apply_p.add_argument("--serial", help="ADB device serial")
+    apply_p.add_argument("--update-db", action="store_true", help="fetch the latest database from GitHub first")
     apply_p.add_argument("--include-caution", action="store_true",
-                          help="also act on rows marked 'Caution' (uses disable, never uninstall)")
+                          help="also act on rows currently re-classified as 'Caution' (uses disable, never uninstall)")
     apply_p.add_argument("-y", "--yes", action="store_true",
                           help="don't ask for confirmation before each action")
+    apply_p.add_argument("--dry-run", action="store_true",
+                          help="show exactly what would run without touching the device")
     return p
 
 
