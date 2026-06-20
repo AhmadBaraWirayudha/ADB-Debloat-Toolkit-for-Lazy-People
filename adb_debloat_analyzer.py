@@ -66,6 +66,7 @@ import argparse
 import base64
 import csv
 import gzip
+import io
 import json
 import re
 import shutil
@@ -73,11 +74,12 @@ import subprocess
 import sys
 import urllib.error
 import urllib.request
+from collections import defaultdict
 from datetime import datetime
 from pathlib import Path
 from urllib.parse import quote_plus
 
-SCRIPT_VERSION = "1.1"
+SCRIPT_VERSION = "1.2"
 LIVE_DB_URL = (
     "https://raw.githubusercontent.com/Universal-Debloater-Alliance/"
     "universal-android-debloater-next-generation/main/resources/assets/uad_lists.json"
@@ -4182,6 +4184,7 @@ def _classify_core(pkg, info, db):
     result = {
         "package": pkg,
         "app_type": "System" if is_system else "User-Installed",
+        "partition": "",          # filled in by classify_package() wrapper
         "status": "Disabled" if info.get("is_disabled") else "Enabled",
         "installed_via": installer or "Preinstalled / Unknown",
         "source": "",
@@ -4276,13 +4279,229 @@ def _classify_core(pkg, info, db):
     return result
 
 
-def classify_package(pkg, info, db):
+def get_install_partition(path):
+    """Maps an install path to a human-readable partition label.
+    This tells you something important about how dangerous removal is:
+      System-Priv packages have elevated OS privileges and are riskier to remove.
+      Vendor/Product/ODM packages are OEM-specific and usually safe bloat.
+    """
+    if not path:
+        return "Unknown"
+    if path.startswith("/data/app/"):
+        return "User"
+    if "/priv-app/" in path:
+        return "System-Priv"    # elevated privilege; treat with extra care
+    if path.startswith("/vendor/"):
+        return "Vendor"         # OEM hardware layer; often safely removable
+    if path.startswith("/product/"):
+        return "Product"        # OEM product customisation
+    if path.startswith("/system_ext/"):
+        return "System-Ext"
+    if path.startswith("/odm/") or path.startswith("/oem/"):
+        return "ODM"
+    if path.startswith("/system/"):
+        return "System"
+    return "Unknown"
+
+
+def build_reverse_dep_map(inventory, db):
+    """Returns dict: pkg -> frozenset of installed pkgs that depend on it.
+
+    "Depend on" means: removing `pkg` would likely break those other packages.
+    We derive this from two complementary fields in the database:
+      - pkg's `req` field: "these packages require me"
+      - other packages' `dep` field: "I require pkg"
+    Both directions are checked since the DB isn't always perfectly mirrored.
+    Only installed packages (present in `inventory`) are included in the results.
+    """
+    rdeps = defaultdict(set)
+    for installed_pkg in inventory:
+        entry = db.get(installed_pkg, {})
+        # "installed_pkg requires these deps; if you remove a dep, I break"
+        for dep in entry.get("dep", []):
+            if dep in inventory:
+                rdeps[dep].add(installed_pkg)
+        # "installed_pkg is required by these; if you remove installed_pkg, they break"
+        for needer in entry.get("req", []):
+            if needer in inventory:
+                rdeps[installed_pkg].add(needer)
+    return {k: frozenset(v) for k, v in rdeps.items()}
+
+
+def topo_sort_removals(packages, db):
+    """Sort a removal list so that a package is removed BEFORE any of its
+    own dependencies (i.e., the thing that needs others goes first, so
+    it's gone before the thing it relied on is also gone).
+    Falls back to stable alphabetical order on a cycle.
+    """
+    pkg_set = set(packages)
+    in_degree = {p: 0 for p in packages}
+    must_follow = defaultdict(set)   # dep -> {pkgs that must be processed AFTER dep}
+
+    for pkg in packages:
+        entry = db.get(pkg, {})
+        for dep in entry.get("dep", []):
+            if dep in pkg_set:
+                # pkg depends on dep → pkg must be removed BEFORE dep
+                # So dep "follows" pkg; dep has an in_degree increment.
+                must_follow[pkg].add(dep)
+                in_degree[dep] += 1
+
+    # Kahn's algorithm: start with packages that nothing must come before
+    queue = sorted(p for p, d in in_degree.items() if d == 0)
+    result = []
+    while queue:
+        node = queue.pop(0)
+        result.append(node)
+        for successor in sorted(must_follow[node]):
+            in_degree[successor] -= 1
+            if in_degree[successor] == 0:
+                queue.append(successor)
+    # Append anything left from a cycle
+    for p in sorted(packages):
+        if p not in result:
+            result.append(p)
+    return result
+
+
+def get_device_info(serial=None):
+    """Reads key device properties from the connected phone via getprop.
+    Returns a dict; missing properties are omitted rather than raising.
+    """
+    info = {
+        "script_version": SCRIPT_VERSION,
+        "serial": serial or "default",
+        "scan_date": datetime.now().strftime("%Y-%m-%d %H:%M"),
+    }
+    prop_map = {
+        "model":    "ro.product.model",
+        "brand":    "ro.product.brand",
+        "android":  "ro.build.version.release",
+        "sdk":      "ro.build.version.sdk",
+        "build_id": "ro.build.display.id",
+    }
+    for key, prop in prop_map.items():
+        try:
+            val = run_adb(["shell", "getprop", prop], serial=serial, timeout=10).strip()
+            if val:
+                info[key] = val
+        except AdbError:
+            pass
+    return info
+
+
+def write_device_meta_row(f, device_info):
+    """Writes a sentinel line before the CSV headers that encodes device
+    identity as JSON.  Starts with '#ADBKIT:' so it's easy to detect and
+    strip when re-reading; regular CSV parsers treat it as a comment-like
+    first row that we skip explicitly.
+    """
+    f.write(f"#ADBKIT:{json.dumps(device_info, separators=(',', ':'))}\n")
+
+
+def read_device_meta(csv_path):
+    """Reads back the optional #ADBKIT: sentinel row from a CSV file.
+    Returns (device_info_dict_or_None, remaining_text_for_csv_parsing).
+    """
+    with open(csv_path, newline="", encoding="utf-8-sig") as f:
+        raw = f.read()
+    lines = raw.splitlines(keepends=True)
+    device_info = None
+    start = 0
+    if lines and lines[0].startswith("#ADBKIT:"):
+        try:
+            device_info = json.loads(lines[0][8:].strip())
+        except json.JSONDecodeError:
+            pass
+        start = 1
+    return device_info, "".join(lines[start:])
+
+
+def verify_device_match(saved_info, serial=None):
+    """Compares the device currently connected against what was saved at scan
+    time.  Prints a warning (never an error) if they look different, since
+    applying one phone's CSV to another is a real risk.
+    """
+    if not saved_info:
+        return  # old CSV without metadata, nothing to check
+    try:
+        current = get_device_info(serial=serial)
+    except AdbError:
+        return
+    mismatches = []
+    for key in ("model", "brand", "android", "sdk", "serial"):
+        saved_val = saved_info.get(key)
+        curr_val  = current.get(key)
+        if saved_val and curr_val and saved_val != curr_val:
+            mismatches.append(f"  {key}: CSV={saved_val!r}  now={curr_val!r}")
+    if mismatches:
+        print("⚠  WARNING: the connected device looks DIFFERENT from the one this CSV was generated for:")
+        for m in mismatches:
+            print(m)
+        print("   Applying one device's removal list to a different device can break things.")
+        print("   Re-run 'scan' on this device to get a fresh report, then apply that instead.")
+        print()
+
+
+def generate_undo_script(completed_actions, output_path):
+    """Writes a shell script that undoes every successful action from an apply run.
+    completed_actions: list of (pkg, action, success_bool)
+    """
+    lines = [
+        "#!/usr/bin/env bash",
+        f"# ADB undo script — generated by adb_debloat_analyzer.py v{SCRIPT_VERSION}",
+        f"# Run this to restore packages that were removed on {datetime.now():%Y-%m-%d}.",
+        "# Note: 'install-existing' only works for system packages still in the device's",
+        "# firmware image. If a firmware update removed the APK, factory reset is needed.",
+        "",
+    ]
+    restored = 0
+    for pkg, action, success in completed_actions:
+        if not success:
+            lines.append(f"# SKIPPED (failed during apply): {pkg}")
+            continue
+        if action == "disable":
+            lines.append(f"adb shell pm enable --user 0 {pkg}")
+        else:
+            lines.append(f"adb shell cmd package install-existing {pkg}")
+        restored += 1
+    lines += ["", f'echo "Undo complete. {restored} package(s) restored."']
+    Path(output_path).write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return restored
+
+
+def classify_package(pkg, info, db, reverse_dep_map=None):
+    """Wraps _classify_core with post-processing:
+      - Sets the install partition from the path
+      - Suppresses redundant 'disable' commands when already disabled
+      - Appends a dependency warning when other INSTALLED packages depend on
+        this one, so removing it might break them
+    reverse_dep_map is optional; if None, the dependency check is skipped.
+    """
     result = _classify_core(pkg, info, db)
-    # Post-processing applied uniformly regardless of which branch fired:
-    # don't suggest "disable" on something that's already disabled.
+
+    # Partition label from install path
+    result["partition"] = get_install_partition(info.get("path"))
+
+    # Don't suggest disabling something already disabled
     if result["action"] == "Disable" and info.get("is_disabled"):
         result["notes"] += " Already disabled on this device - nothing to do."
         result["command"] = ""
+
+    # Cross-package dependency warning: if other installed packages depend on
+    # this one, flag it — removing it without also removing/checking them
+    # could cause those packages to crash or misbehave.
+    if reverse_dep_map and pkg in reverse_dep_map:
+        dependents = sorted(reverse_dep_map[pkg])
+        if dependents and result["verdict"] in (Verdict.YES, Verdict.CAUTION):
+            shown = dependents[:4]
+            overflow = len(dependents) - len(shown)
+            dep_str = ", ".join(shown) + (f" (+{overflow} more)" if overflow else "")
+            result["notes"] += (
+                f"  ⚠ DEP-WARNING: {len(dependents)} other installed package(s) depend on this — "
+                f"removing it may break them: {dep_str}. "
+                "Tip: remove those dependents first (or at the same time), then remove this."
+            )
     return result
 
 
@@ -4290,56 +4509,77 @@ def classify_package(pkg, info, db):
 # CSV export
 # ---------------------------------------------------------------------------
 CSV_FIELDS = [
-    "Package Name", "App Type", "Status", "Installed Via", "Source",
+    "Package Name", "App Type", "Install Partition", "Status", "Installed Via", "Source",
     "What It Does", "Can Be Uninstalled?", "Recommended Action",
     "Why / Risk Notes", "Suggested ADB Command", "Manual Lookup Link",
 ]
 
+# Sort priority within each verdict tier — these source prefixes are put
+# first because they're the most impactful to remove (privacy/bloat-heavy).
+_HIGH_IMPACT_SOURCES = {"Oem", "Carrier", "Misc"}
 
-def write_csv(results, output_path):
+
+def _sort_key(r):
+    verdict_order = {Verdict.YES: 0, Verdict.CAUTION: 1, Verdict.UNKNOWN: 2, Verdict.NO: 3}
+    src_priority = 0 if r.get("source") in _HIGH_IMPACT_SOURCES else 1
+    return (verdict_order.get(r["verdict"], 9), src_priority, r["package"])
+
+
+def write_csv(results, output_path, device_info=None):
     with open(output_path, "w", newline="", encoding="utf-8") as f:
+        if device_info:
+            write_device_meta_row(f, device_info)
         writer = csv.writer(f)
         writer.writerow(CSV_FIELDS)
-        for r in sorted(results, key=lambda x: (x["verdict"] != "Yes", x["package"])):
+        for r in sorted(results, key=_sort_key):
             writer.writerow([
-                r["package"], r["app_type"], r["status"], r["installed_via"],
-                r["source"], r["description"], r["verdict"], r["action"],
+                r["package"], r["app_type"], r.get("partition", ""),
+                r["status"], r["installed_via"], r["source"],
+                r["description"], r["verdict"], r["action"],
                 r["notes"], r["command"], r["search_url"],
             ])
 
 
-def print_summary(results, source_label):
+def print_summary(results, source_label, device_info=None):
     from collections import Counter
     counts = Counter(r["verdict"] for r in results)
+    dep_warned = sum(1 for r in results if "⚠ DEP-WARNING" in r.get("notes", ""))
+    priv_yes   = sum(1 for r in results if r["verdict"] == Verdict.YES
+                     and r.get("partition") == "System-Priv")
+
     print()
+    if device_info:
+        model = device_info.get("model", "")
+        android = device_info.get("android", "")
+        brand = device_info.get("brand", "")
+        print(f"Device  : {brand} {model}  (Android {android})")
     print(f"Database: {source_label}")
-    print(f"Packages analyzed: {len(results)}")
+    print(f"Packages: {len(results)} analyzed")
     for v in (Verdict.YES, Verdict.CAUTION, Verdict.NO, Verdict.UNKNOWN):
         print(f"  {v:8s}: {counts.get(v, 0)}")
+    if dep_warned:
+        print(f"\n  ⚠ {dep_warned} package(s) have cross-dependency warnings — read the notes column before removing.")
+    if priv_yes:
+        print(f"  ⚠ {priv_yes} System-Priv package(s) are marked Yes — these have elevated OS privileges; verify carefully.")
     print()
 
 # ---------------------------------------------------------------------------
 # apply: act on a reviewed CSV (uninstall/disable).
-#
-# Design note: this does NOT trust the verdict/command text stored in the
-# CSV. It only reads the "Package Name" column to know which packages are
-# still under consideration (so deleting a row to keep something is fully
-# respected), then re-runs the real decision tree against a FRESH read of
-# the device's current state. This means a hand-edited verdict in the file
-# has no effect, and a CSV from an older scan can't cause a stale decision.
 # ---------------------------------------------------------------------------
 def cmd_apply(args):
     csv_path = Path(args.csv)
     if not csv_path.exists():
         sys.exit(f"CSV not found: {csv_path}")
 
-    # utf-8-sig: tolerates (and strips) a UTF-8 BOM, which Excel commonly
-    # adds when re-saving a CSV on Windows - without this, every lookup
-    # below would silently fail because "Package Name" would actually read
-    # as "\ufeffPackage Name" for the first row.
-    with open(csv_path, newline="", encoding="utf-8-sig") as f:
-        wanted_packages = [row.get("Package Name", "").strip() for row in csv.DictReader(f)]
-    wanted_packages = list(dict.fromkeys(p for p in wanted_packages if p))  # de-dup, keep order
+    # Read the optional device metadata header, then the real CSV rows.
+    # utf-8-sig strips the BOM that Excel adds on Windows; read_device_meta
+    # handles our custom #ADBKIT: sentinel line above the CSV headers.
+    saved_device_info, csv_text = read_device_meta(csv_path)
+    reader = csv.DictReader(io.StringIO(csv_text))
+    wanted_packages = list(dict.fromkeys(
+        row.get("Package Name", "").strip() for row in reader
+        if row.get("Package Name", "").strip()
+    ))
 
     if not wanted_packages:
         print("No package names found in that CSV.")
@@ -4347,102 +4587,137 @@ def cmd_apply(args):
 
     find_adb()
     ensure_device_ready(args.serial)
-    db, source_label = load_database(update=args.update_db)
 
-    print("Re-checking the device's current state before doing anything "
-          "(packages may have changed since this CSV was made)...")
+    # Show what device the CSV came from vs. what's connected right now.
+    if saved_device_info:
+        m = saved_device_info.get("model", "?")
+        a = saved_device_info.get("android", "?")
+        d = saved_device_info.get("scan_date", "?")
+        print(f"CSV was generated from: {m}  (Android {a})  on {d}")
+    verify_device_match(saved_device_info, serial=args.serial)
+
+    db, source_label = load_database(update=args.update_db)
+    print("Re-reading the device's current state...")
     inventory = get_package_inventory(serial=args.serial)
+    rdep_map = build_reverse_dep_map(inventory, db)
     print(f"Database in use: {source_label}\n")
 
     allowed_verdicts = {Verdict.YES}
     if args.include_caution:
         allowed_verdicts.add(Verdict.CAUTION)
 
-    queued = []        # (pkg, action, description, command)
-    not_installed = []
-    not_eligible = []
+    queued_pkgs, not_installed, not_eligible = [], [], []
     for pkg in wanted_packages:
         info = inventory.get(pkg)
         if info is None:
             not_installed.append(pkg)
             continue
-        result = classify_package(pkg, info, db)
+        result = classify_package(pkg, info, db, rdep_map)
         if result["verdict"] not in allowed_verdicts or not result["command"]:
             not_eligible.append((pkg, result["verdict"]))
             continue
-        action = "uninstall" if result["verdict"] == Verdict.YES else "disable"
-        queued.append((pkg, action, result["description"], result["command"]))
+        queued_pkgs.append(pkg)
 
     if not_installed:
-        print(f"Skipping {len(not_installed)} package(s) no longer installed on this "
-              f"device (already removed, or this CSV is from a different device):")
+        print(f"Skipping {len(not_installed)} package(s) no longer present on this device:")
         for p in not_installed:
             print(f"    - {p}")
         print()
     if not_eligible:
-        print(f"Skipping {len(not_eligible)} package(s) that are not eligible right now "
-              f"(verdict re-checked live, e.g. 'No'/'Unknown', or already disabled):")
+        print(f"Skipping {len(not_eligible)} package(s) not eligible (live re-check):")
         for p, v in not_eligible:
-            print(f"    - {p}  (current verdict: {v})")
+            print(f"    - {p}  (verdict: {v})")
         print()
 
-    if not queued:
+    if not queued_pkgs:
         print("Nothing left to do.")
         return
 
-    print(f"{len(queued)} package(s) queued:")
-    for pkg, action, desc, _cmd in queued:
-        print(f"    [{ 'Uninstall' if action=='uninstall' else 'Disable' }] {pkg}")
+    # Topologically sort so package A is removed before any package B that
+    # depends on A (B should be removed first so A isn't a broken dependency).
+    sorted_pkgs = topo_sort_removals(queued_pkgs, db)
+
+    # Rebuild the action details in sorted order
+    queued = []
+    for pkg in sorted_pkgs:
+        info = inventory[pkg]
+        result = classify_package(pkg, info, db, rdep_map)
+        action = "uninstall" if result["verdict"] == Verdict.YES else "disable"
+        queued.append((pkg, action, result["description"], result["command"], result["notes"]))
+
+    print(f"{len(queued)} package(s) queued (dependency-safe order):")
+    for pkg, action, desc, _cmd, notes in queued:
+        verb = "Uninstall" if action == "uninstall" else "Disable"
+        dep_flag = "  ⚠ has dep-warning" if "⚠ DEP-WARNING" in notes else ""
+        print(f"    [{verb}] {pkg}{dep_flag}")
     print()
 
     if args.dry_run:
-        print("--dry-run: showing what would run, nothing will be executed.\n")
+        print("--dry-run: showing what would run, nothing executed.\n")
 
-    log_path = Path(f"adb_apply_log_{datetime.now():%Y%m%d_%H%M%S}.txt")
+    ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+    log_path  = Path(f"adb_apply_log_{ts}.txt")
+    undo_path = Path(f"adb_undo_{ts}.sh")
     log_lines = []
+    completed_actions = []   # (pkg, action, success)
 
-    for pkg, action, desc, cmd in queued:
-        verb = "Uninstall" if action == "uninstall" else "Disable"
+    for pkg, action, desc, cmd, notes in queued:
+        verb = "Uninstall" if action == "uninstall" else "Disable  "
         print(f"[{verb}] {pkg}")
-        if desc:
-            print(f"    {desc[:160]}")
+        if desc and desc != "(not in community database)":
+            print(f"          {desc[:150]}")
+        if "⚠ DEP-WARNING" in notes:
+            # Extract just the warning sentence for the interactive prompt
+            warn_start = notes.find("⚠ DEP-WARNING")
+            print(f"          {notes[warn_start:warn_start+200]}")
 
         if args.dry_run:
-            print(f"    -> [DRY RUN] would run: {cmd}")
+            print(f"          -> [DRY RUN] {cmd}")
             log_lines.append(f"DRY-RUN   {pkg}  ({action})  {cmd}")
+            completed_actions.append((pkg, action, False))
             continue
 
         if not args.yes:
-            choice = input("    Proceed? [y/N/q] ").strip().lower()
+            choice = input("          Proceed? [y/N/q] ").strip().lower()
             if choice == "q":
                 print("Stopping.")
                 break
             if choice != "y":
-                print("    Skipped.")
+                print("          Skipped.")
                 log_lines.append(f"SKIPPED   {pkg}  ({action})")
+                completed_actions.append((pkg, action, False))
                 continue
+
         try:
-            pm_args = ["shell", "pm", "uninstall", "--user", "0", pkg] if action == "uninstall" \
-                else ["shell", "pm", "disable-user", "--user", "0", pkg]
+            pm_args = (["shell", "pm", "uninstall", "--user", "0", pkg]
+                       if action == "uninstall"
+                       else ["shell", "pm", "disable-user", "--user", "0", pkg])
             out = run_adb(pm_args, serial=args.serial)
-            if pm_action_failed(out):
-                print(f"    -> FAILED: {out.strip()}")
-                log_lines.append(f"FAILED    {pkg}  ({action})  {out.strip()}")
-            else:
-                print(f"    -> {out.strip() or 'done'}")
+            success = not pm_action_failed(out)
+            if success:
+                print(f"          -> {out.strip() or 'done'}")
                 log_lines.append(f"{action.upper():9s} {pkg}  result={out.strip()}")
+            else:
+                print(f"          -> FAILED: {out.strip()}")
+                log_lines.append(f"FAILED    {pkg}  ({action})  {out.strip()}")
+            completed_actions.append((pkg, action, success))
         except AdbError as exc:
-            print(f"    -> FAILED: {exc}")
+            print(f"          -> FAILED: {exc}")
             log_lines.append(f"FAILED    {pkg}  ({action})  {exc}")
+            completed_actions.append((pkg, action, False))
 
     log_path.write_text("\n".join(log_lines), encoding="utf-8")
-    print(f"\nDone. Log saved to {log_path}.")
+    print(f"\nLog saved to {log_path}.")
+
     if not args.dry_run:
-        print("Reboot the phone and check everything still works as expected.")
-        print("To undo a disable:    adb shell pm enable --user 0 <package>")
-        print("To undo an uninstall: adb shell cmd package install-existing <package>")
-        print("(uninstall can only be undone this way if the system image still has it; "
-              "a full factory reset always restores everything.)")
+        n_undoable = generate_undo_script(completed_actions, undo_path)
+        if n_undoable:
+            print(f"Undo script saved to {undo_path}  (run it to reverse everything).")
+        successes = sum(1 for _, _, s in completed_actions if s)
+        print(f"\n{successes}/{len(completed_actions)} package(s) processed successfully.")
+        print("Reboot the phone and verify everything still works before doing more batches.")
+        print("To undo a single disable:    adb shell pm enable --user 0 <package>")
+        print("To undo a single uninstall:  adb shell cmd package install-existing <package>")
 
 
 # ---------------------------------------------------------------------------
@@ -4451,14 +4726,24 @@ def cmd_apply(args):
 def cmd_scan(args):
     find_adb()
     ensure_device_ready(args.serial)
+
+    print("Reading device info...")
+    device_info = get_device_info(serial=args.serial)
+    model = device_info.get("model", "")
+    android = device_info.get("android", "")
+    if model:
+        print(f"  -> {device_info.get('brand','')} {model}  Android {android}  "
+              f"SDK {device_info.get('sdk','?')}")
+
     db, source_label = load_database(update=args.update_db)
 
     print("Reading installed packages from the device...")
     inventory = get_package_inventory(serial=args.serial)
-    print(f"  -> {len(inventory)} packages found.")
+    n = len(inventory)
+    print(f"  -> {n} packages found.")
     if not inventory:
-        print("  Warning: that's suspicious - 0 packages found. Check that the device "
-              "is unlocked and the USB debugging prompt was accepted, then try again.")
+        print("  Warning: 0 packages found. Check that the device is unlocked and the "
+              "USB debugging prompt was accepted, then try again.")
         return
 
     if args.system_only:
@@ -4466,14 +4751,29 @@ def cmd_scan(args):
     elif args.user_only:
         inventory = {k: v for k, v in inventory.items() if not v["is_system"]}
 
-    print("Running the decision tree on each package...")
-    results = [classify_package(pkg, info, db) for pkg, info in inventory.items()]
+    print(f"Building cross-package dependency map ({len(inventory)} packages)...")
+    rdep_map = build_reverse_dep_map(inventory, db)
+    dep_warned = sum(1 for pkg in inventory if pkg in rdep_map)
+    if dep_warned:
+        print(f"  -> {dep_warned} package(s) are depended on by at least one other installed package.")
+
+    print("Classifying packages...")
+    results = []
+    pkgs = list(inventory.items())
+    for i, (pkg, info) in enumerate(pkgs):
+        results.append(classify_package(pkg, info, db, rdep_map))
+        if (i + 1) % 50 == 0 or (i + 1) == len(pkgs):
+            bar_w = 30
+            filled = int(bar_w * (i + 1) / len(pkgs))
+            bar = "█" * filled + "░" * (bar_w - filled)
+            print(f"\r  [{bar}] {i+1}/{len(pkgs)}", end="", flush=True)
+    print()  # newline after progress bar
 
     output_path = args.output or f"adb_package_report_{datetime.now():%Y%m%d_%H%M%S}.csv"
-    write_csv(results, output_path)
+    write_csv(results, output_path, device_info=device_info)
     print(f"CSV written: {output_path}")
-    print_summary(results, source_label)
-    print("Open the CSV (or load it into performance_toolkit.html) to review "
+    print_summary(results, source_label, device_info=device_info)
+    print("Open the CSV (or drag it into performance_toolkit.html) to review "
           "before removing anything. Nothing has been changed on your phone yet.")
 
 
@@ -4485,13 +4785,17 @@ def run_self_test():
     db, source_label = load_database(update=False)
     print(f"Loaded database: {source_label} ({len(db)} packages)\n")
 
+    # --- Core decision tree fixtures ---
     fixtures_raw = {
-        "com.facebook.appmanager": {"path": "/system/app/FBAppManager/FBAppManager.apk", "installer": None},
-        "com.google.android.gms": {"path": "/system/priv-app/GmsCore/GmsCore.apk", "installer": None},
-        "com.spotify.music": {"path": "/data/app/~~abc==/com.spotify.music-xyz==/base.apk", "installer": "com.android.vending"},
-        "com.totally.unknown.fixturepkg": {"path": "/system/app/Mystery/Mystery.apk", "installer": None},
-        "com.android.systemui": {"path": "/system/priv-app/SystemUI/SystemUI.apk", "installer": None},
+        "com.facebook.appmanager":  {"path": "/system/app/FBAppManager/FBAppManager.apk", "installer": None},
+        "com.google.android.gms":   {"path": "/system/priv-app/GmsCore/GmsCore.apk",      "installer": None},
+        "com.spotify.music":        {"path": "/data/app/~~abc==/com.spotify.music-xyz==/base.apk", "installer": "com.android.vending"},
+        "com.totally.unknown.pkg":  {"path": "/system/app/Mystery/Mystery.apk",           "installer": None},
+        "com.android.systemui":     {"path": "/system/priv-app/SystemUI/SystemUI.apk",    "installer": None},
         "com.android.printspooler": {"path": "/system/app/PrintSpooler/PrintSpooler.apk", "installer": None, "is_disabled": True},
+        # Use the real Huawei dep pair from the database for dependency testing
+        "com.huawei.meetime":       {"path": "/product/app/MeeTime/MeeTime.apk",          "installer": None},
+        "com.huawei.hwvoipservice": {"path": "/product/app/HwVoip/HwVoip.apk",           "installer": None},
     }
     fixtures = {}
     for pkg, raw in fixtures_raw.items():
@@ -4500,22 +4804,97 @@ def run_self_test():
         info.setdefault("is_disabled", False)
         fixtures[pkg] = info
 
+    # --- Partition detection ---
+    partition_cases = [
+        ("/data/app/~~x==/foo-y==/base.apk", "User"),
+        ("/system/priv-app/Foo/Foo.apk",     "System-Priv"),
+        ("/vendor/app/Foo/Foo.apk",           "Vendor"),
+        ("/product/app/Foo/Foo.apk",          "Product"),
+        ("/system_ext/app/Foo/Foo.apk",       "System-Ext"),
+        ("/system/app/Foo/Foo.apk",           "System"),
+        (None,                                "Unknown"),
+    ]
+    print("Partition detection:")
+    for path, expected in partition_cases:
+        got = get_install_partition(path)
+        status = "OK" if got == expected else f"FAIL (expected {expected})"
+        print(f"  {str(path):45s} -> {got:12s} {status}")
+        assert got == expected, f"Partition mismatch for {path}"
+
+    # --- Dependency map ---
+    print("\nBuilding reverse dep map from fixtures...")
+    rdep_map = build_reverse_dep_map(fixtures, db)
+    # hwvoipservice is required by meetime → removing hwvoipservice may break meetime
+    assert "com.huawei.hwvoipservice" in rdep_map, "hwvoipservice should be in rdep_map"
+    assert "com.huawei.meetime" in rdep_map["com.huawei.hwvoipservice"], \
+        "meetime should be listed as needing hwvoipservice"
+    print(f"  rdep_map['com.huawei.hwvoipservice'] = {sorted(rdep_map['com.huawei.hwvoipservice'])}")
+
+    # --- Classification with dep warnings ---
+    print("\nClassifying fixtures:")
     results = []
     for pkg, info in fixtures.items():
-        r = classify_package(pkg, info, db)
+        r = classify_package(pkg, info, db, rdep_map)
         results.append(r)
-        print(f"{pkg:32s} -> {r['verdict']:8s} ({r['action']:14s}) {r['notes'][:70]}")
+        dep_flag = " [DEP-WARN]" if "⚠ DEP-WARNING" in r["notes"] else ""
+        print(f"  {pkg:30s} -> {r['verdict']:8s} {r['partition']:12s}{dep_flag}")
 
-    assert results[1]["verdict"] == Verdict.NO, "GMS must never be marked removable"
-    assert results[4]["verdict"] == Verdict.NO, "systemui must never be marked removable"
-    assert results[2]["verdict"] == Verdict.YES, "a plain user app must be Yes"
-    assert "already disabled" in results[5]["notes"].lower(), "already-disabled note should appear"
-    assert results[5]["command"] == "", "no command should be suggested for an already-disabled package"
+    # Safety assertions
+    gms_r = next(r for r in results if r["package"] == "com.google.android.gms")
+    sui_r = next(r for r in results if r["package"] == "com.android.systemui")
+    spo_r = next(r for r in results if r["package"] == "com.spotify.music")
+    prs_r = next(r for r in results if r["package"] == "com.android.printspooler")
+    voi_r = next(r for r in results if r["package"] == "com.huawei.hwvoipservice")
+    assert gms_r["verdict"] == Verdict.NO,    "GMS must never be removable"
+    assert sui_r["verdict"] == Verdict.NO,    "SystemUI must never be removable"
+    assert spo_r["verdict"] == Verdict.YES,   "plain user app must be Yes"
+    assert spo_r["partition"] == "User",      "spotify partition must be User"
+    assert gms_r["partition"] == "System-Priv", "gms partition must be System-Priv"
+    assert "already disabled" in prs_r["notes"].lower(), "already-disabled note must appear"
+    assert prs_r["command"] == "", "no command for already-disabled package"
+    assert "⚠ DEP-WARNING" in voi_r["notes"], "hwvoipservice must carry dep warning"
 
+    # --- Topo sort ---
+    print("\nTopological sort test:")
+    # meetime depends on hwvoipservice → meetime should come first (removed before hwvoipservice)
+    order = topo_sort_removals(["com.huawei.hwvoipservice", "com.huawei.meetime"], db)
+    print(f"  Input:  [hwvoipservice, meetime]")
+    print(f"  Output: {order}")
+    assert order.index("com.huawei.meetime") < order.index("com.huawei.hwvoipservice"), \
+        "meetime (depends on hwvoipservice) should be removed before hwvoipservice"
+
+    # --- CSV round-trip with device metadata ---
+    print("\nCSV round-trip with device metadata:")
+    mock_device = {"model": "Pixel 9", "android": "15.0", "sdk": "35",
+                   "serial": "TEST123", "scan_date": "2026-06-18 12:00"}
     test_csv = "self_test_report.csv"
-    write_csv(results, test_csv)
+    write_csv(results, test_csv, device_info=mock_device)
     assert Path(test_csv).exists()
-    print(f"\nWrote {test_csv} - all assertions passed, self-test OK.")
+    saved_info, csv_body = read_device_meta(test_csv)
+    assert saved_info is not None,               "device metadata not written"
+    assert saved_info["model"] == "Pixel 9",     "model not preserved"
+    assert saved_info["sdk"] == "35",            "sdk not preserved"
+    # CSV body should parse cleanly after stripping the metadata row
+    rows = list(csv.DictReader(io.StringIO(csv_body)))
+    assert len(rows) == len(results),            "row count mismatch after round-trip"
+    assert "Install Partition" in rows[0].keys(),"Install Partition column missing"
+    print(f"  Wrote {len(results)} rows + metadata, read back {len(rows)} rows. OK.")
+
+    # --- Undo script ---
+    print("\nUndo script generation:")
+    actions = [("com.facebook.appmanager", "uninstall", True),
+               ("com.android.printspooler", "disable", True),
+               ("com.some.failed.pkg", "uninstall", False)]
+    undo_path = "self_test_undo.sh"
+    n = generate_undo_script(actions, undo_path)
+    undo_text = Path(undo_path).read_text(encoding="utf-8")
+    assert "install-existing com.facebook.appmanager" in undo_text, "uninstall undo missing"
+    assert "pm enable" in undo_text,                                 "disable undo missing"
+    assert "install-existing com.some.failed.pkg" not in undo_text, "failed action must not appear in undo"
+    print(f"  {n} reversible action(s) written to {undo_path}. OK.")
+    Path(undo_path).unlink()
+
+    print(f"\nAll assertions passed — self-test OK (v{SCRIPT_VERSION}).")
 
 
 # ---------------------------------------------------------------------------

@@ -205,3 +205,33 @@ it worked, then verified with a mock `adb` and a headless DOM test before shippi
   might run.
 - A CSV missing the expected "Package Name" column now shows a clear error instead of
   silently importing a table of blank rows.
+
+## v1.2 changelog (surpass-potential pass)
+
+**`adb_debloat_analyzer.py`**
+
+- **Cross-package dependency awareness** — before you ran the tool, it had no idea that removing `com.huawei.hwvoipservice` might break `com.huawei.meetime`, even if both were in your report. Now `scan` builds a reverse-dependency map from the community database (cross-referencing every installed package's `dep` and `req` fields against what's actually on *this* device), appends a `⚠ DEP-WARNING` note to any package that other installed packages depend on, and `apply` shows that warning interactively before asking you to confirm. The topo sort in `apply` also ensures dependents are always removed *before* the packages they depend on, so you never accidentally remove a shared library while the thing that uses it is still present.
+
+- **Device fingerprinting** — `scan` now reads `ro.product.model`, `ro.product.brand`, `ro.build.version.release`, `ro.build.version.sdk`, and `ro.build.display.id` from the device and stamps them into the CSV as a `#ADBKIT:{…}` metadata row before the headers. When you later run `apply`, it reads that metadata and compares it against the currently-connected device — if the model, Android version, or serial don't match, you get a clear warning before anything runs. Applying one phone's removal list to a different phone was a silent footgun before; now it's flagged immediately.
+
+- **Auto-generated undo script** — after every `apply` run a `adb_undo_TIMESTAMP.sh` file is written alongside the log, containing the exact reversal command for every package that was successfully changed (`pm enable` for disabled packages, `cmd package install-existing` for uninstalled ones). One command to undo the whole batch.
+
+- **Install partition detection** — the CSV now includes an `Install Partition` column (`System-Priv`, `System`, `Vendor`, `Product`, `System-Ext`, `ODM`, `User`) derived from the install path. `System-Priv` packages have elevated OS privileges and are riskier; `Vendor`/`Product`/`ODM` packages are OEM customisation layers and are usually safe bloat. The summary also calls out `System-Priv` packages rated `Yes` for extra scrutiny.
+
+- **Smarter CSV sort** — packages are now sorted within each verdict tier by source category first (OEM/Carrier/Misc — the ones most worth removing — before AOSP/Google), then alphabetically. The most impactful removals appear at the top of each group.
+
+- **Scan progress bar** — a `[████░░░░] 47/200` progress bar prints inline during classification so a large scan no longer looks frozen.
+
+- **Richer summary** — the post-scan summary now shows device model/Android version, dependency-warning count, and a callout if any `System-Priv` packages are rated `Yes`.
+
+**`performance_toolkit.html`**
+
+- **Device info banner** — when the imported CSV contains a `#ADBKIT:` metadata row (from `adb_debloat_analyzer.py v1.2+`), a banner appears above the package table showing the device model, Android version, SDK level, and scan date, so you always know which phone the report belongs to.
+
+- **Summary stats bar** — after importing a CSV, a bar shows `N Safe to remove | N Caution | N Blocked | N Unknown` with colour-coded chips, giving an instant read on the report without scrolling through hundreds of rows.
+
+- **Bulk-add buttons** — `+ Add All Safe` adds every `Yes`-verdict row with one click (command-validated before adding, same as the individual + button). `+ Add All Caution` does the same for `Caution` rows. `+ All Low-Risk` in the tweaks panel adds every low-risk non-package-specific tweak at once. These are the primary answer to "completely automate" — scanning a phone and removing everything safe no longer requires clicking 80 individual buttons.
+
+- **Live search / filter** — a filter input above the package table narrows rows in real-time by package name or description as you type. Essential for navigating a real report with 200+ packages.
+
+- **`Install Partition` column displayed** — partition labels from the new CSV column are shown as small tags next to each package name, so you can see at a glance whether something is in `/vendor`, `/product`, or `/system/priv-app` without opening the raw CSV.
