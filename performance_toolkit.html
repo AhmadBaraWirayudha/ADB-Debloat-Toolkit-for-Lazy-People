@@ -69,6 +69,43 @@
   .search-row{margin-bottom:12px;}
   .search-input{font-family:var(--mono);font-size:.8rem;background:var(--panel2);border:1px solid var(--line);color:var(--text);padding:8px 12px;border-radius:7px;width:100%;max-width:340px;}
   .search-input:focus{outline:2px solid var(--accent-line);outline-offset:1px;}
+  /* ---------- live server panel ---------- */
+  .server-panel{border:1px solid var(--line);border-radius:var(--radius);overflow:hidden;margin-bottom:22px;background:var(--panel);}
+  .server-head{display:flex;align-items:center;gap:10px;padding:12px 16px;cursor:pointer;user-select:none;}
+  .server-head h3{font-family:var(--mono);font-size:.88rem;font-weight:600;margin:0;flex:1;}
+  .server-chevron{font-size:.8rem;color:var(--text-faint);transition:transform .2s;}
+  .server-chevron.open{transform:rotate(180deg);}
+  .server-body{padding:16px;border-top:1px solid var(--line);display:none;}
+  .server-body.visible{display:block;}
+  .server-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px;}
+  .srv-input{font-family:var(--mono);font-size:.78rem;background:var(--bg);border:1px solid var(--line);color:var(--text);padding:7px 10px;border-radius:6px;flex:1;min-width:140px;}
+  .srv-input:focus{outline:2px solid var(--accent-line);}
+  .srv-btn{font-family:var(--mono);font-size:.78rem;padding:7px 13px;border-radius:6px;cursor:pointer;border:1px solid var(--line);background:var(--panel2);color:var(--text);}
+  .srv-btn:hover{border-color:var(--accent-line);}
+  .srv-btn.primary{background:var(--accent);color:#0c1410;border-color:var(--accent);font-weight:600;}
+  .srv-btn.primary:hover{filter:brightness(1.08);}
+  .srv-btn.danger{background:var(--danger-dim);border-color:rgba(226,89,107,.4);color:var(--danger);}
+  .srv-status{font-family:var(--mono);font-size:.76rem;padding:4px 10px;border-radius:5px;}
+  .srv-status.ok{background:var(--accent-dim);color:var(--accent);}
+  .srv-status.err{background:var(--danger-dim);color:var(--danger);}
+  /* ---------- apply progress ---------- */
+  .apply-log{font-family:var(--mono);font-size:.72rem;background:var(--bg);border:1px solid var(--line);border-radius:7px;padding:10px;margin-top:12px;max-height:180px;overflow-y:auto;line-height:1.6;display:none;}
+  .apply-log.visible{display:block;}
+  .log-ok{color:var(--accent);}
+  .log-fail{color:var(--danger);}
+  .log-skip{color:var(--text-faint);}
+  /* ---------- group quick-add ---------- */
+  .grp-add-btn{font-family:var(--mono);font-size:.65rem;padding:2px 7px;border-radius:4px;border:1px solid var(--accent-line);background:var(--accent-dim);color:var(--accent);cursor:pointer;margin-left:8px;vertical-align:middle;}
+  .grp-add-btn:hover{background:var(--accent);color:#0c1410;}
+  .dep-badge{display:inline-flex;align-items:center;gap:3px;font-size:.65rem;font-family:var(--mono);color:var(--warn);background:var(--warn-dim);border:1px solid rgba(242,184,75,.25);border-radius:4px;padding:1px 5px;margin-left:6px;vertical-align:middle;white-space:nowrap;cursor:help;}
+  /* ---------- group-by ---------- */
+  .group-row{display:flex;align-items:center;gap:7px;margin-bottom:10px;flex-wrap:wrap;}
+  .group-label{font-size:.74rem;color:var(--text-faint);font-family:var(--mono);}
+  .gbtn{font-family:var(--mono);font-size:.72rem;padding:4px 9px;border-radius:5px;border:1px solid var(--line);background:var(--panel2);color:var(--text-faint);cursor:pointer;transition:none;}
+  .gbtn.active{border-color:var(--accent-line);background:var(--accent-dim);color:var(--accent);}
+  .gbtn:hover:not(.active){color:var(--text);}
+  tr.grp-hdr td{padding:8px 8px 3px;font-family:var(--mono);font-size:.68rem;font-weight:700;text-transform:uppercase;letter-spacing:.06em;color:var(--text-faint);border-bottom:1px solid var(--line);background:var(--bg);}
+  tr.grp-hdr:first-child td{padding-top:3px;}
   .import-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:14px;}
   .file-btn{font-family:var(--mono);font-size:.8rem;background:var(--panel2);border:1px solid var(--line);color:var(--text);padding:8px 14px;border-radius:7px;cursor:pointer;}
   .file-btn:hover{border-color:var(--accent-line);}
@@ -166,6 +203,31 @@
 <div class="station">
   <div class="catalog">
 
+    <!-- Live server panel (collapsed by default) -->
+    <div class="server-panel">
+      <div class="server-head" id="srvHead">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true" style="flex:none;opacity:.7"><rect x="2" y="7" width="20" height="10" rx="2"/><path d="M6 11h.01M10 11h.01"/></svg>
+        <h3>Live Mode — Connect to Device</h3>
+        <span style="font-size:.74rem;color:var(--text-faint);">Run <code style="font-size:.7rem;">python3 adb_debloat_analyzer.py serve</code> first</span>
+        <span class="server-chevron" id="srvChevron">▼</span>
+      </div>
+      <div class="server-body" id="srvBody">
+        <div class="server-row">
+          <input class="srv-input" id="srvUrl"   value="http://localhost:7734" placeholder="Server URL" style="max-width:200px;">
+          <input class="srv-input" id="srvToken" placeholder="Token (printed by serve command)" type="password">
+          <button class="srv-btn primary" id="srvConnect">Connect</button>
+          <span class="srv-status" id="srvStatus" style="display:none"></span>
+        </div>
+        <div id="srvDeviceInfo" style="font-size:.8rem;color:var(--text-dim);margin-bottom:10px;display:none"></div>
+        <div class="server-row" id="srvActions" style="display:none">
+          <button class="srv-btn primary" id="srvScan">📡 Scan Device</button>
+          <button class="srv-btn danger"  id="srvApply" disabled>⚡ Apply Selected to Device</button>
+          <span style="font-size:.74rem;color:var(--text-faint);">Apply runs the current cart items directly — no script file needed.</span>
+        </div>
+        <div class="apply-log" id="applyLog"></div>
+      </div>
+    </div>
+
     <div class="panel">
       <div class="panel-head">
         <h2>01 — Bloatware Cleanup</h2>
@@ -192,6 +254,13 @@
         </div>
         <div class="search-row">
           <input type="search" class="search-input" id="pkgSearch" placeholder="Filter packages or descriptions…" autocomplete="off">
+        </div>
+        <div class="group-row">
+          <span class="group-label">Group by:</span>
+          <button class="gbtn active" data-group="none">Verdict</button>
+          <button class="gbtn" data-group="brand">Brand</button>
+          <button class="gbtn" data-group="source">Source</button>
+          <button class="gbtn" data-group="partition">Partition</button>
         </div>
         <div style="overflow-x:auto;">
           <table>
@@ -234,6 +303,7 @@
         <button class="btn primary" id="dlBat">Download .bat (Windows)</button>
       </div>
       <div class="copy-msg" id="copyMsg"></div>
+      <p class="footnote" id="cartSavedNote" style="color:var(--text-faint);font-size:.72rem;margin-top:6px;display:none">💾 Cart auto-saved — will restore after page refresh.</p>
       <p class="footnote">Each downloaded file also lists the matching "undo" command for every reversible item, as comments at the bottom. Review every line before running — especially anything marked Caution.</p>
     </div>
   </div>
@@ -245,21 +315,28 @@
    community database) — shown until the user imports their own CSV.
 ---------------------------------------------------------------------- */
 const SAMPLE_ROWS = [
-  {pkg:"com.facebook.appmanager", type:"System", desc:"Facebook app manager handles Facebook app updates.",
-   verdict:"Yes", action:"Uninstall", cmd:"adb shell pm uninstall --user 0 com.facebook.appmanager", link:""},
-  {pkg:"com.samsung.android.app.spage", type:"System", desc:"Samsung Free (formerly \u201cBixby Home\u201d) \u2014 a scrolling feed of weather, fitness and smart-home info Bixby can interact with.",
-   verdict:"Yes", action:"Uninstall", cmd:"adb shell pm uninstall --user 0 com.samsung.android.app.spage", link:""},
-  {pkg:"com.miui.cleanmaster", type:"System", desc:"Xiaomi's \u201cMi Cleaner.\u201d Built by Cheetah Mobile, previously caught in ad-fraud and user data theft and pulled from the Play Store.",
-   verdict:"Yes", action:"Uninstall", cmd:"adb shell pm uninstall --user 0 com.miui.cleanmaster", link:""},
-  {pkg:"com.android.printspooler", type:"System", desc:"Manages printing. Disabling breaks the print-settings submenu on most devices, but is otherwise safe \u2014 only printing itself stops working.",
-   verdict:"Caution", action:"Disable", cmd:"adb shell pm disable-user --user 0 com.android.printspooler", link:""},
-  {pkg:"android.ext.shared", type:"System", desc:"Core Android shared library. Removing it can cause a boot loop.",
-   verdict:"No", action:"Do Not Remove", cmd:"", link:""},
-  {pkg:"com.spotify.music", type:"User-Installed", desc:"Regular user-installed application.",
-   verdict:"Yes", action:"Uninstall", cmd:"adb shell pm uninstall --user 0 com.spotify.music", link:""},
-  {pkg:"com.totally.unknown.examplepkg", type:"System", desc:"(not in community database)",
+  {pkg:"com.facebook.appmanager", type:"System", partition:"System", desc:"Facebook app manager handles Facebook app updates.",
+   verdict:"Yes", action:"Uninstall", cmd:"adb shell pm uninstall --user 0 com.facebook.appmanager",
+   link:"", notes:"Community-rated Recommended.", source:"Misc"},
+  {pkg:"com.samsung.android.app.spage", type:"System", partition:"Vendor", desc:"Samsung Free — a scrolling feed of news and smart-home widgets.",
+   verdict:"Yes", action:"Uninstall", cmd:"adb shell pm uninstall --user 0 com.samsung.android.app.spage",
+   link:"", notes:"Community-rated Recommended.", source:"Oem"},
+  {pkg:"com.miui.cleanmaster", type:"System", partition:"Product", desc:"Xiaomi's Mi Cleaner, built by Cheetah Mobile.",
+   verdict:"Yes", action:"Uninstall", cmd:"adb shell pm uninstall --user 0 com.miui.cleanmaster",
+   link:"", notes:"Community-rated Recommended.", source:"Oem"},
+  {pkg:"com.android.printspooler", type:"System", partition:"System", desc:"Manages printing. Disabling breaks the print submenu.",
+   verdict:"Caution", action:"Disable", cmd:"adb shell pm disable-user --user 0 com.android.printspooler",
+   link:"", notes:"Community-rated Advanced.", source:"Aosp"},
+  {pkg:"android.ext.shared", type:"System", partition:"System", desc:"Core Android shared library. Removing may cause a boot loop.",
+   verdict:"No", action:"Do Not Remove", cmd:"",
+   link:"", notes:"Community-rated Unsafe.", source:"Aosp"},
+  {pkg:"com.spotify.music", type:"User-Installed", partition:"User", desc:"Regular user-installed application.",
+   verdict:"Yes", action:"Uninstall", cmd:"adb shell pm uninstall --user 0 com.spotify.music",
+   link:"", notes:"Not a system package.", source:"User App"},
+  {pkg:"com.totally.unknown.examplepkg", type:"System", partition:"Vendor", desc:"(not in community database)",
    verdict:"Unknown", action:"Research First", cmd:"",
-   link:"https://www.google.com/search?q=com.totally.unknown.examplepkg+android+package+what+is+it"},
+   link:"https://www.google.com/search?q=com.totally.unknown.examplepkg+android+package+what+is+it",
+   notes:"No catalogue entry.", source:""},
 ];
 
 /* ----------------------------------------------------------------------
@@ -313,7 +390,137 @@ const TWEAKS = [
 
 let cart = [];     // {id, label, cmd, revert}
 let bloatRows = SAMPLE_ROWS;
+let currentGroup = 'none';  // 'none' | 'brand' | 'source' | 'partition'
 const PKG_NAME_RE = /^[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)+$/;
+
+function inferBrand(pkg){
+  if(/^com\.samsung\.|^com\.sec\./.test(pkg))        return 'Samsung';
+  if(/^com\.miui\.|^com\.xiaomi\.|^com\.mi\./.test(pkg)) return 'Xiaomi';
+  if(/^com\.google\./.test(pkg))                     return 'Google';
+  if(/^com\.facebook\.|^com\.instagram\.|^com\.whatsapp\./.test(pkg)) return 'Meta';
+  if(/^com\.android\./.test(pkg))                    return 'AOSP (Android)';
+  if(/^com\.huawei\./.test(pkg))                     return 'Huawei';
+  if(/^com\.qualcomm\.|^com\.qti\.|^qualcomm\./.test(pkg)) return 'Qualcomm';
+  if(/^com\.oneplus\.|^net\.oneplus\./.test(pkg))    return 'OnePlus';
+  if(/^com\.oppo\.|^com\.realme\./.test(pkg))        return 'Oppo/Realme';
+  if(/^com\.microsoft\./.test(pkg))                  return 'Microsoft';
+  if(/^com\.netflix\./.test(pkg))                    return 'Netflix';
+  if(/^com\.spotify\./.test(pkg))                    return 'Spotify';
+  if(/^com\.amazon\./.test(pkg))                     return 'Amazon';
+  if(/^com\.motorola\.|^com\.moto\./.test(pkg))      return 'Motorola';
+  if(/^com\.sony\./.test(pkg))                       return 'Sony';
+  if(/^com\.lge\.|^com\.lg\./.test(pkg))             return 'LG';
+  return 'Other';
+}
+
+function getGroupKey(r){
+  if(currentGroup === 'brand')     return inferBrand(r.pkg);
+  if(currentGroup === 'source')    return r.source || 'Unknown';
+  if(currentGroup === 'partition') return r.partition || 'Unknown';
+  return r.verdict; // default: group by verdict (Yes first, then Caution, No, Unknown)
+}
+
+function renderBloatRows(){
+  const tbody = document.getElementById('bloatRows');
+  const q = getSearchFilter();
+  const visible = q
+    ? bloatRows.filter(r => r.pkg.toLowerCase().includes(q) || r.desc.toLowerCase().includes(q))
+    : bloatRows;
+
+  if(visible.length === 0){
+    tbody.innerHTML = `<tr><td colspan="4" style="padding:18px 8px;color:var(--text-faint);font-size:.84rem;">No packages match "${escapeHtml(q)}".</td></tr>`;
+    return;
+  }
+
+  // Build groups: [{key, rows}]
+  const groupMap = new Map();
+  visible.forEach(r => {
+    const key = getGroupKey(r);
+    if(!groupMap.has(key)) groupMap.set(key, []);
+    groupMap.get(key).push(r);
+  });
+
+  // Sort group keys: for verdict grouping keep the natural order
+  const verdictOrder = {'Yes':0,'Caution':1,'No':2,'Unknown':3};
+  const sortedKeys = [...groupMap.keys()].sort((a, b) => {
+    if(currentGroup === 'none'){
+      return (verdictOrder[a] ?? 9) - (verdictOrder[b] ?? 9);
+    }
+    return a.localeCompare(b);
+  });
+
+  const showGroupHeaders = currentGroup !== 'none' || sortedKeys.length > 1;
+
+  let html = '';
+  for(const key of sortedKeys){
+    const rows = groupMap.get(key);
+    if(showGroupHeaders){
+      const safeRows = rows.filter(r=>r.verdict==='Yes' && SAFE_BLOAT_CMD_RE.test(r.cmd) && !cart.some(c=>c.id==='bloat-'+r.pkg));
+      const safeTag   = rows.filter(r=>r.verdict==='Yes').length > 0
+        ? ` — <span style="color:var(--accent)">${rows.filter(r=>r.verdict==='Yes').length} removable</span>` : '';
+      const quickAdd  = safeRows.length > 0 && currentGroup !== 'none'
+        ? `<button class="grp-add-btn" data-grp-key="${escapeHtml(key)}" title="Add all Safe packages in this group">+ ${safeRows.length} Safe</button>`
+        : '';
+      html += `<tr class="grp-hdr"><td colspan="4">${escapeHtml(key)} (${rows.length})${safeTag}${quickAdd}</td></tr>`;
+    }
+    html += rows.map(r => {
+      const cartId = 'bloat-'+r.pkg;
+      const inCart = cart.some(c=>c.id===cartId);
+      let actionHtml;
+      if(r.verdict==="Yes" || r.verdict==="Caution"){
+        actionHtml = `<button class="add-btn ${inCart?'added':''}" data-bloat-pkg="${escapeHtml(r.pkg)}" ${inCart?'disabled':''}>${inCart?'Added':'+ Add'}</button>`;
+      } else if(r.verdict==="No"){
+        actionHtml = `<span class="blocked-label">Blocked</span>`;
+      } else {
+        actionHtml = r.link ? `<a class="link-btn" href="${escapeHtml(r.link)}" target="_blank" rel="noopener">Look up ↗</a>` : `<span class="blocked-label">—</span>`;
+      }
+      const partTag   = r.partition ? `<span style="font-size:.63rem;color:var(--text-faint);margin-left:5px;">${escapeHtml(r.partition)}</span>` : '';
+      const depBadge  = r.notes && r.notes.includes('⚠ DEP-WARNING')
+        ? `<span class="dep-badge" title="${escapeHtml(r.notes.slice(r.notes.indexOf('⚠'), r.notes.indexOf('⚠')+180))}">⚠ dep</span>`
+        : '';
+      return `<tr>
+        <td><div class="pkg-name">${escapeHtml(r.pkg)}${partTag}</div><div class="pkg-type">${escapeHtml(r.type)}</div></td>
+        <td class="desc-cell">${escapeHtml(r.desc)}</td>
+        <td><span class="verdict ${escapeHtml(r.verdict)}">${escapeHtml(r.verdict)}</span>${depBadge}</td>
+        <td>${actionHtml}</td>
+      </tr>`;
+    }).join('');
+  }
+  tbody.innerHTML = html;
+
+  // Group quick-add: "Add N Safe" button inside group header rows
+  tbody.querySelectorAll('[data-grp-key]').forEach(btn=>{
+    btn.addEventListener('click', e=>{
+      e.stopPropagation();
+      const key = btn.getAttribute('data-grp-key');
+      // Find all rows in this group
+      const grpRows = visible.filter(r => getGroupKey(r) === key);
+      let added = 0;
+      grpRows.filter(r=>r.verdict==='Yes' && SAFE_BLOAT_CMD_RE.test(r.cmd)).forEach(r=>{
+        if(cart.some(c=>c.id==='bloat-'+r.pkg)) return;
+        addToCart({id:'bloat-'+r.pkg, label:`Uninstall: ${r.pkg}`, cmd:r.cmd, revert:''});
+        added++;
+      });
+      if(added > 0) renderBloatRows();
+    });
+  });
+
+  tbody.querySelectorAll('[data-bloat-pkg]').forEach(btn=>{
+    btn.addEventListener('click', () => {
+      const pkg = btn.getAttribute('data-bloat-pkg');
+      const r = bloatRows.find(x=>x.pkg===pkg);
+      if(!r) return;
+      if(!SAFE_BLOAT_CMD_RE.test(r.cmd)){
+        document.getElementById('csvStatus').textContent =
+          `Skipped ${pkg}: command doesn't look like a standard adb pm command. Check that cell.`;
+        return;
+      }
+      addToCart({id:'bloat-'+r.pkg, label:`${r.action}: ${r.pkg}`, cmd:r.cmd,
+                 revert: r.action==="Disable" ? r.cmd.replace('disable-user','enable') : ''});
+      btn.disabled=true; btn.textContent='Added'; btn.classList.add('added');
+    });
+  });
+}
 
 /* ---------------- CSV parsing (RFC4180-aware) ---------------- */
 function parseCSV(text){
@@ -362,13 +569,15 @@ function csvToRows(text){
     if(!pkg) continue;
     out.push({
       pkg,
-      type: row[idx("App Type")] || "",
+      type:      row[idx("App Type")] || "",
       partition: row[idx("Install Partition")] || "",
-      desc: row[idx("What It Does")] || "",
-      verdict: row[idx("Can Be Uninstalled?")] || "Unknown",
-      action: row[idx("Recommended Action")] || "",
-      cmd: row[idx("Suggested ADB Command")] || "",
-      link: row[idx("Manual Lookup Link")] || "",
+      desc:      row[idx("What It Does")] || "",
+      verdict:   row[idx("Can Be Uninstalled?")] || "Unknown",
+      action:    row[idx("Recommended Action")] || "",
+      cmd:       row[idx("Suggested ADB Command")] || "",
+      link:      row[idx("Manual Lookup Link")] || "",
+      notes:     row[idx("Why / Risk Notes")] || "",
+      source:    row[idx("Source")] || "",
     });
   }
   return {rows: out, deviceInfo};
@@ -437,54 +646,6 @@ function getSearchFilter(){
 }
 
 /* -- renderBloatRows -- */
-function renderBloatRows(){
-  const tbody = document.getElementById('bloatRows');
-  const q = getSearchFilter();
-  const visible = q
-    ? bloatRows.filter(r => r.pkg.toLowerCase().includes(q) || r.desc.toLowerCase().includes(q))
-    : bloatRows;
-
-  if(visible.length === 0){
-    tbody.innerHTML = `<tr><td colspan="4" style="padding:18px 8px;color:var(--text-faint);font-size:.84rem;">No packages match "${escapeHtml(q)}".</td></tr>`;
-    return;
-  }
-
-  tbody.innerHTML = visible.map((r) => {
-    const cartId = 'bloat-'+r.pkg;
-    const inCart = cart.some(c=>c.id===cartId);
-    let actionHtml;
-    if(r.verdict==="Yes" || r.verdict==="Caution"){
-      actionHtml = `<button class="add-btn ${inCart?'added':''}" data-bloat-pkg="${escapeHtml(r.pkg)}" ${inCart?'disabled':''}>${inCart?'Added':'+ Add'}</button>`;
-    } else if(r.verdict==="No"){
-      actionHtml = `<span class="blocked-label">Blocked</span>`;
-    } else {
-      actionHtml = r.link ? `<a class="link-btn" href="${escapeHtml(r.link)}" target="_blank" rel="noopener">Look up \u2197</a>` : `<span class="blocked-label">\u2014</span>`;
-    }
-    const partTag = r.partition ? `<span style="font-size:.65rem;color:var(--text-faint);margin-left:4px;">${escapeHtml(r.partition)}</span>` : '';
-    return `<tr>
-      <td><div class="pkg-name">${escapeHtml(r.pkg)}${partTag}</div><div class="pkg-type">${escapeHtml(r.type)}</div></td>
-      <td class="desc-cell">${escapeHtml(r.desc)}</td>
-      <td><span class="verdict ${escapeHtml(r.verdict)}">${escapeHtml(r.verdict)}</span></td>
-      <td>${actionHtml}</td>
-    </tr>`;
-  }).join('');
-
-  tbody.querySelectorAll('[data-bloat-pkg]').forEach(btn=>{
-    btn.addEventListener('click', () => {
-      const pkg = btn.getAttribute('data-bloat-pkg');
-      const r = bloatRows.find(x=>x.pkg===pkg);
-      if(!r) return;
-      if(!SAFE_BLOAT_CMD_RE.test(r.cmd)){
-        document.getElementById('csvStatus').textContent =
-          `Skipped ${pkg}: command doesn't look like a standard adb pm command. Check that cell.`;
-        return;
-      }
-      addToCart({id:'bloat-'+r.pkg, label:`${r.action}: ${r.pkg}`, cmd:r.cmd,
-                 revert: r.action==="Disable" ? r.cmd.replace('disable-user','enable') : ''});
-      btn.disabled=true; btn.textContent='Added'; btn.classList.add('added');
-    });
-  });
-}
 
 function renderTweaks(){
   const container = document.getElementById('tweakList');
@@ -571,13 +732,17 @@ function resetAllFixedButtons(){
 function addToCart(item){
   if(cart.some(c=>c.id===item.id)) return;
   cart.push(item);
+  saveCartToStorage();
+  refreshApplyBtn();
   renderCart();
 }
 function removeFromCart(id){
   cart = cart.filter(c=>c.id!==id);
+  saveCartToStorage();
+  refreshApplyBtn();
   renderCart();
-  renderBloatRows();          // safe: this table has no live input fields
-  setFixedButtonState(id, false);  // no-op unless id matches a fixed tweak
+  renderBloatRows();
+  setFixedButtonState(id, false);
 }
 
 function renderCart(){
@@ -603,11 +768,25 @@ function renderCart(){
 
 function buildScriptText(commentChar){
   const lines = [];
+  const isSh = commentChar === '#';
   lines.push(`${commentChar} Generated by ADB Build Station on ${new Date().toISOString().slice(0,10)}`);
   lines.push(`${commentChar} Review every line before running. Requires adb on your PATH and a connected, authorized device.`);
+  lines.push(`${commentChar} Tip: test with --dry-run first, or remove items from this script and run in small batches.`);
   lines.push('');
+  if(isSh){
+    lines.push('# --- prerequisites check ---');
+    lines.push('if ! command -v adb >/dev/null 2>&1; then');
+    lines.push('  echo "Error: adb not found. Install Android platform-tools and add to PATH."; exit 1');
+    lines.push('fi');
+    lines.push('if ! adb devices 2>/dev/null | grep -qE "^[A-Za-z0-9_-]+.+device$"; then');
+    lines.push('  echo "Error: no authorized device connected. Enable USB debugging and accept the prompt."; exit 1');
+    lines.push('fi');
+    lines.push('echo "Device ready. Starting in 3 seconds (Ctrl+C to abort)..."');
+    lines.push('sleep 3');
+    lines.push('');
+  }
   if(cart.length===0){
-    lines.push(`${commentChar} (empty \u2014 add items first)`);
+    lines.push(`${commentChar} (empty — add items first)`);
     return lines.join('\n');
   }
   cart.forEach(c=>{
@@ -620,6 +799,11 @@ function buildScriptText(commentChar){
     lines.push(`${commentChar} ---- To undo the reversible items above, run: ----`);
     reverts.forEach(c=> lines.push(`${commentChar} ${c.revert}`));
   }
+  if(isSh){
+    lines.push('');
+    lines.push('echo ""');
+    lines.push(`echo "Done. ${cart.length} command(s) sent."`);
+  }
   return lines.join('\n');
 }
 
@@ -630,6 +814,172 @@ function download(filename, content){
   a.href = url; a.download = filename;
   document.body.appendChild(a); a.click(); document.body.removeChild(a);
   URL.revokeObjectURL(url);
+}
+
+document.querySelectorAll('[data-group]').forEach(btn=>{
+  btn.addEventListener('click', ()=>{
+    currentGroup = btn.getAttribute('data-group');
+    document.querySelectorAll('[data-group]').forEach(b => b.classList.toggle('active', b === btn));
+    renderBloatRows();
+  });
+});
+
+/* ── localStorage cart persistence ─────────────────────────── */
+const CART_STORAGE_KEY = 'adb_build_station_v1_cart';
+function saveCartToStorage(){
+  try{
+    localStorage.setItem(CART_STORAGE_KEY, JSON.stringify(cart));
+    document.getElementById('cartSavedNote').style.display = cart.length ? 'block' : 'none';
+  }catch(e){}
+}
+function loadCartFromStorage(){
+  try{
+    const saved = localStorage.getItem(CART_STORAGE_KEY);
+    if(saved){
+      const parsed = JSON.parse(saved);
+      if(Array.isArray(parsed) && parsed.length > 0){
+        cart = parsed;
+        // Sync the UI indicators that saveCartToStorage would normally handle
+        const note = document.getElementById('cartSavedNote');
+        if(note) note.style.display = 'block';
+        return true;
+      }
+    }
+  }catch(e){}
+  return false;
+}
+
+/* ── server state ──────────────────────────────────────────── */
+let serverUrl   = 'http://localhost:7734';
+let serverToken = '';
+let serverConnected = false;
+
+function setServerStatus(ok, msg){
+  const el = document.getElementById('srvStatus');
+  el.textContent = msg;
+  el.className = 'srv-status ' + (ok ? 'ok' : 'err');
+  el.style.display = 'inline-block';
+  serverConnected = ok;
+  document.getElementById('srvActions').style.display = ok ? 'flex' : 'none';
+  if(!ok) document.getElementById('srvDeviceInfo').style.display = 'none';
+  // Sync the Apply button — needs both serverConnected and cart state
+  refreshApplyBtn();
+}
+
+async function serverFetch(path, method='GET', body=null){
+  const opts = {
+    method,
+    headers: { 'Authorization': `Bearer ${serverToken}`, 'Content-Type': 'application/json' },
+  };
+  if(body) opts.body = JSON.stringify(body);
+  return fetch(`${serverUrl}${path}`, opts);
+}
+
+document.getElementById('srvHead').addEventListener('click', ()=>{
+  const body = document.getElementById('srvBody');
+  const chev = document.getElementById('srvChevron');
+  const visible = body.classList.toggle('visible');
+  chev.classList.toggle('open', visible);
+});
+
+document.getElementById('srvConnect').addEventListener('click', async ()=>{
+  serverUrl   = document.getElementById('srvUrl').value.replace(/\/$/, '');
+  serverToken = document.getElementById('srvToken').value.trim();
+  if(!serverToken){ setServerStatus(false, 'Enter the token printed by the serve command.'); return; }
+  setServerStatus(false, 'Connecting…');
+  try{
+    const resp = await serverFetch('/ping');
+    if(!resp.ok){ setServerStatus(false, `Server error ${resp.status}`); return; }
+    // Get device info
+    const dresp = await serverFetch('/device');
+    const ddata = await dresp.json();
+    if(ddata.connected){
+      const model = [ddata.brand, ddata.model].filter(Boolean).join(' ') || 'Device';
+      const android = ddata.android ? `Android ${ddata.android}` : '';
+      const di = document.getElementById('srvDeviceInfo');
+      di.innerHTML = `<b>${escapeHtml(model)}</b>  ${escapeHtml(android)}  SDK ${escapeHtml(ddata.sdk||'?')}`;
+      di.style.display = 'block';
+      setServerStatus(true, '● Connected');
+    } else {
+      setServerStatus(false, 'No device — connect your phone and enable USB debugging.');
+    }
+  }catch(e){
+    setServerStatus(false, 'Cannot reach server. Is it running?');
+  }
+});
+
+document.getElementById('srvScan').addEventListener('click', async ()=>{
+  const btn = document.getElementById('srvScan');
+  btn.textContent = '📡 Scanning…'; btn.disabled = true;
+  try{
+    // Kick off device info fetch in parallel with the (slower) scan
+    const devicePromise = serverFetch('/device');
+    const resp = await serverFetch('/scan', 'POST', {});
+    const data = await resp.json();
+    if(!resp.ok){ throw new Error(data.error || 'Scan failed'); }
+    bloatRows = data.packages;
+    document.getElementById('csvStatus').textContent =
+      `Live scan: ${data.total} packages loaded from device.`;
+    // Update device banner with the result from /device
+    try{
+      const dresp = await devicePromise;
+      const ddata = await dresp.json();
+      if(ddata.connected) renderDeviceBanner(ddata);
+    }catch(e){}
+    renderSummaryBar();
+    renderBloatRows();
+    refreshApplyBtn();
+  }catch(e){
+    document.getElementById('csvStatus').textContent = 'Scan failed: ' + e.message;
+  }finally{
+    btn.textContent = '📡 Scan Device'; btn.disabled = false;
+  }
+});
+
+document.getElementById('srvApply').addEventListener('click', async ()=>{
+  const bloatCart = cart.filter(c => c.id.startsWith('bloat-'));
+  if(!bloatCart.length){
+    document.getElementById('csvStatus').textContent = 'Add packages to the cart first.';
+    return;
+  }
+  const log = document.getElementById('applyLog');
+  log.innerHTML = ''; log.className = 'apply-log visible';
+  const packages = bloatCart.map(c => c.id.replace('bloat-', ''));
+  const btn = document.getElementById('srvApply');
+  btn.disabled = true; btn.textContent = '⚡ Applying…';
+
+  function logLine(text, cls=''){
+    const line = document.createElement('div');
+    if(cls) line.className = cls;
+    line.textContent = text;
+    log.appendChild(line);
+    log.scrollTop = log.scrollHeight;
+  }
+
+  logLine(`Applying ${packages.length} package(s) via live server…`);
+  try{
+    const resp = await serverFetch('/apply', 'POST', { packages });
+    const data = await resp.json();
+    if(!resp.ok){ throw new Error(data.error || 'Apply failed'); }
+    data.results.forEach(r => {
+      if(r.status === 'ok')          logLine(`✓  ${r.pkg}  (${r.action})  ${r.output}`, 'log-ok');
+      else if(r.status === 'failed') logLine(`✗  ${r.pkg}  ${r.output}`, 'log-fail');
+      else if(r.status === 'not_installed') logLine(`—  ${r.pkg}  (not installed)`, 'log-skip');
+      else                           logLine(`⚠  ${r.pkg}  ${r.status}`, 'log-skip');
+    });
+    logLine(`\nDone: ${data.succeeded}/${data.total} succeeded.`);
+  }catch(e){
+    logLine('Error: ' + e.message, 'log-fail');
+  }finally{
+    btn.disabled = false; btn.textContent = '⚡ Apply Selected to Device';
+  }
+});
+
+// Enable Apply button when cart has bloat items and server connected
+function refreshApplyBtn(){
+  const btn = document.getElementById('srvApply');
+  const hasBloat = cart.some(c => c.id.startsWith('bloat-'));
+  btn.disabled = !serverConnected || !hasBloat;
 }
 
 document.getElementById('pkgSearch').addEventListener('input', () => renderBloatRows());
@@ -686,7 +1036,8 @@ document.getElementById('copyBtn').addEventListener('click', async ()=>{
   setTimeout(()=>{ document.getElementById('copyMsg').textContent=''; }, 2200);
 });
 document.getElementById('clearBtn').addEventListener('click', ()=>{
-  cart = []; renderCart(); renderBloatRows(); resetAllFixedButtons();
+  cart = []; saveCartToStorage(); renderCart(); renderBloatRows(); resetAllFixedButtons();
+  refreshApplyBtn();
 });
 document.getElementById('dlSh').addEventListener('click', ()=>{
   const body = buildScriptText('#');
@@ -697,11 +1048,25 @@ document.getElementById('dlBat').addEventListener('click', ()=>{
   download('adb_build_station.bat', `@echo off\r\n${body}\r\necho Done.\r\npause\r\n`);
 });
 
+// Restore saved cart on next tick so localStorage stubs in test environments
+// have time to be installed before this runs (see README — testing note).
+setTimeout(() => {
+  if(!loadCartFromStorage()) return;
+  // Re-render everything that shows "Added" state so restored items
+  // appear correctly highlighted without requiring the user to do anything.
+  renderBloatRows();
+  TWEAKS.filter(t => !t.needsPackage).forEach(t => {
+    setFixedButtonState(t.id, cart.some(c => c.id === t.id));
+  });
+  renderCart();
+  refreshApplyBtn();
+}, 0);
 renderDeviceBanner(null);
 renderSummaryBar();
 renderBloatRows();
 renderTweaks();
 renderCart();
+refreshApplyBtn();
 </script>
 </body>
 </html>

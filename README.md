@@ -50,39 +50,85 @@ step, just not automated against Google's wishes.
 ## Quick start
 
 ```bash
-# 1. Sanity-check everything works without touching your phone
+# Offline self-test (no phone needed, verifies the tool is working)
 python3 adb_debloat_analyzer.py --self-test
 
-# 2. Analyze your actual phone
-python3 adb_debloat_analyzer.py scan
+# ── Option A: one-command automated mode (recommended for first-timers) ──
+python3 adb_debloat_analyzer.py auto
+# Scans, shows what it found, asks y/view/n/q, applies in dependency-safe
+# order, generates an undo script, then verifies after reboot.
 
-# 3. Open performance_toolkit.html in a browser, import the CSV it just made,
-#    click + on whatever you want to remove/tweak, download the script.
+# ── Option B: live browser mode (no CSV file needed) ──
+python3 adb_debloat_analyzer.py serve
+# Prints a URL + one-time token. Open performance_toolkit.html, click
+# "Connect to Device", enter the token. Scan & apply directly from the browser.
 
-# 4. Review the downloaded script in a text editor. Then run it (macOS/Linux):
-chmod +x adb_build_station.sh && ./adb_build_station.sh
-#    ...or on Windows, just double-click adb_build_station.bat
+# ── Option C: manual CSV workflow (maximum control) ──
+python3 adb_debloat_analyzer.py scan -o my_phone.csv
+# Review in performance_toolkit.html, download a script, run it.
+
+# ── After an OTA update (check what was added back) ──
+python3 adb_debloat_analyzer.py scan --compare old_scan.csv
 ```
 
-Want the analyzer to act directly instead of going through the HTML tool?
+## All commands
 
+| Command | What it does |
+|---|---|
+| `auto` | One-command: scan → review → apply → verify |
+| `serve` | Local HTTP server so the HTML tool works live without any CSV file |
+| `scan` | Analyze device, write CSV report |
+| `apply` | Act on a reviewed CSV |
+| `verify` | Confirm changes took effect after rebooting |
+| `restore` | Re-enable/reinstall everything from an apply log |
+
+### `auto`
 ```bash
-python3 adb_debloat_analyzer.py apply --csv adb_package_report_*.csv --dry-run   # preview first
-python3 adb_debloat_analyzer.py apply --csv adb_package_report_*.csv            # then for real
+python3 adb_debloat_analyzer.py auto
+python3 adb_debloat_analyzer.py auto --include-caution   # also disable Caution packages
+python3 adb_debloat_analyzer.py auto --dry-run           # simulate without touching device
+python3 adb_debloat_analyzer.py auto --batch-size 10     # pause every 10 packages to reboot+verify
 ```
 
-`apply` only reads the **Package Name** column from the CSV — everything else (the verdict,
-the command, whether it's still even installed) is re-derived fresh from the device and the
-database at the moment you run it, not trusted from the file. In practice this means:
-deleting a row to keep that package is fully respected; hand-editing a verdict in the file
-does nothing; and a CSV from an older scan, or a different device, is handled safely
-(packages no longer present are skipped with an explanation instead of failing oddly).
+### `serve`
+```bash
+python3 adb_debloat_analyzer.py serve           # default port 7734
+python3 adb_debloat_analyzer.py serve --port 8080
+```
+Binds to `127.0.0.1` only — never reachable from outside your machine. The
+one-time token printed at startup is required for every request; close the
+terminal to invalidate it.
 
-It walks through every remaining eligible row one at a time, shows you the description, and
-asks `Proceed? [y/N/q]` before touching anything. Useful flags: `--dry-run` to see exactly
-what would happen with zero risk, `-y`/`--yes` to skip the prompts once you trust the output,
-and `--include-caution` to also act on rows currently re-classified as **Caution** (always
-via *disable*, never *uninstall*, regardless of what flags you pass).
+### `scan`
+```bash
+python3 adb_debloat_analyzer.py scan -o my_phone.csv
+python3 adb_debloat_analyzer.py scan --update-db             # fetch latest database from GitHub
+python3 adb_debloat_analyzer.py scan --compare old_scan.csv  # diff: what did the OTA add back?
+python3 adb_debloat_analyzer.py scan --filter-verdict Yes Caution  # actionable rows only
+python3 adb_debloat_analyzer.py scan --system-only           # skip user-installed apps
+```
+`--compare` adds a "Change Since Last Scan" column (NEW / VERDICT CHANGED / unchanged).
+
+### `apply`
+```bash
+python3 adb_debloat_analyzer.py apply --csv scan.csv --dry-run
+python3 adb_debloat_analyzer.py apply --csv scan.csv
+python3 adb_debloat_analyzer.py apply --csv scan.csv --include-caution --batch-size 10 -y
+```
+Only reads the Package Name column — re-derives every verdict live from the device + database,
+so hand-editing verdicts in the CSV has no effect. Pauses between batches to let you reboot
+and verify before continuing.
+
+### `verify` and `restore`
+```bash
+# After applying, reboot, then check what actually changed:
+python3 adb_debloat_analyzer.py verify --log auto_apply_log_*.txt
+
+# Undo everything from a log:
+python3 adb_debloat_analyzer.py restore --log auto_apply_log_*.txt
+```
+`restore` uses `cmd package install-existing` for uninstalled packages (requires the APK to
+still be in the device's firmware — factory reset always works as a last resort).
 
 ## The decision tree
 
@@ -235,3 +281,61 @@ it worked, then verified with a mock `adb` and a headless DOM test before shippi
 - **Live search / filter** — a filter input above the package table narrows rows in real-time by package name or description as you type. Essential for navigating a real report with 200+ packages.
 
 - **`Install Partition` column displayed** — partition labels from the new CSV column are shown as small tags next to each package name, so you can see at a glance whether something is in `/vendor`, `/product`, or `/system/priv-app` without opening the raw CSV.
+
+## v1.4 changelog
+
+**Critical bug fixes in `cmd_auto`:**
+- `--dry-run` was defined in the argument parser but never checked in the
+  execution loop, so passing it still ran real ADB commands. Fixed: the inner
+  loop now skips each package with a `[DRY RUN]` marker and continues.
+- Log format in `cmd_auto` was `UNINSTALL pkg  OK/FAIL  output` instead of the
+  `UNINSTALL pkg  result=...` / `FAILED pkg  ...` format that `_parse_apply_log`
+  expects. This made `verify` and `restore` unable to read logs produced by
+  `auto`. Fixed: log format is now identical to `cmd_apply`.
+- `SCRIPT_VERSION` was still "1.3" after all v1.4 features were added.
+
+**New: `auto` command** — `scan → review → apply → verify` in one command.
+Shows the top candidates with descriptions and any dependency/privilege warnings,
+asks a single `y/view/n/q` confirmation, applies in topologically-sorted batch
+order (with optional inter-batch pauses for reboot+verify), generates an undo
+script, and after you reboot waits for Enter before running `verify`.
+
+**New: `serve` command** — local HTTP server on `127.0.0.1:7734`. Open
+`performance_toolkit.html`, click Connect, enter the printed token. The
+**Scan Device** button populates the package table live from your phone;
+**Apply Selected to Device** acts on your cart without any CSV or script file.
+Endpoints: `GET /ping`, `GET /device`, `POST /scan`, `POST /apply`. All
+require `Authorization: Bearer <token>` and CORS is open (`*`) since the
+server only binds to loopback.
+
+**New: `scan --compare <old_csv>`** — runs a normal scan and adds a
+"Change Since Last Scan" column. Packages added by an OTA update show as
+`NEW — added since last scan`; packages whose verdict changed show the old and
+new values. Counts of new/removed/changed packages are printed in the summary.
+
+**New: `pm_action_failed` extended** — now also catches "Exception occurred
+while executing" (some Samsung builds) and "Error:" prefix (some MIUI builds)
+in addition to the standard "Failure [...]" pattern.
+
+**New: `explain_failure`** — translates `DELETE_FAILED_DEVICE_POLICY_MANAGER`
+into a human-readable instruction (remove the package from Device Admin Apps
+first), rather than printing the raw error code.
+
+**HTML: localStorage cart persistence** — the cart auto-saves on every add/remove
+and restores automatically on page load. Implemented with a `setTimeout(0)`
+defer so the restore happens after any localStorage stub can be installed (matters
+for testing and for some browser security policies).
+
+**HTML: Live Mode panel** — a collapsible panel at the top of the page for
+connecting to a running `serve` server: URL field, token field, Connect button,
+device info display, Scan Device button, Apply Selected to Device button with
+a streaming result log below it.
+
+**HTML: Group quick-add buttons** — when the table is grouped by brand/source/
+partition, each group header row gets a `+ N Safe` button that adds all
+safe-to-remove packages in that group at once.
+
+**29 new integration tests** covering `auto --dry-run`, `auto` real-run
+log-format round-trip, `verify` after `auto`, all serve HTTP endpoints
+(auth, CORS, 401/404/500 responses, OPTIONS preflight), and
+`scan --compare` with column validation.
