@@ -4861,6 +4861,21 @@ def _parse_apply_log(log_path):
     return actions
 
 
+def _parse_apply_log_from_text(log_text):
+    """Like _parse_apply_log but accepts the log content as a string directly,
+    avoiding the overhead of writing to a temp file then reading it back."""
+    actions = []
+    for line in log_text.splitlines():
+        line = line.strip()
+        parts = line.split()
+        if not parts:
+            continue
+        status = parts[0].upper()
+        if status in ("UNINSTALL", "DISABLE") and len(parts) >= 2:
+            actions.append((parts[1], status.lower()))
+    return actions
+
+
 def cmd_verify(args):
     log_path = Path(args.log)
     if not log_path.exists():
@@ -5461,16 +5476,15 @@ def cmd_serve(args):
 
     token = _secrets.token_urlsafe(16)
     db, _ = load_database()
-    _scan_cache = {}   # simple single-result cache for repeated loads
 
     print(f"\n{'━'*52}")
     print(f"  ADB Build Station — Live Server  v{SCRIPT_VERSION}")
     print(f"{'━'*52}")
-    print(f"  URL  : http://127.0.0.1:{args.port}")
-    print(f"  Token: {token}")
+    print(f"  Open in browser : http://127.0.0.1:{args.port}")
+    print(f"  Token           : {token}")
     print(f"{'━'*52}")
-    print(f"  Open performance_toolkit.html and click")
-    print(f"  'Connect to Device', then enter the token above.")
+    print(f"  The browser URL above opens the toolkit directly.")
+    print(f"  Enter the token when prompted to connect to your device.")
     print(f"  Press Ctrl+C to stop the server.\n")
 
     class Handler(BaseHTTPRequestHandler):
@@ -5502,9 +5516,27 @@ def cmd_serve(args):
             self.end_headers()
 
         def do_GET(self):
+            path = self.path.split("?")[0]
+
+            # Root: serve the HTML tool directly — no auth required.
+            # This lets users open http://127.0.0.1:<port> without any file://
+            # origin which browsers often block for localhost fetch().
+            if path in ("/", "/index.html", "/performance_toolkit.html"):
+                html_path = Path(__file__).parent / "performance_toolkit.html"
+                if html_path.exists():
+                    body = html_path.read_bytes()
+                    self.send_response(200)
+                    self._cors()
+                    self.send_header("Content-Type", "text/html; charset=utf-8")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                else:
+                    self._json(404, {"error": "performance_toolkit.html not found beside the script."})
+                return
+
             if not self._auth_ok():
                 return self._json(401, {"error": "Unauthorized — wrong token."})
-            path = self.path.split("?")[0]
 
             if path == "/ping":
                 self._json(200, {"ok": True, "version": SCRIPT_VERSION})
@@ -5535,7 +5567,6 @@ def cmd_serve(args):
                     rdep_map  = build_reverse_dep_map(inventory, db)
                     results   = [classify_package(p, i, db, rdep_map)
                                  for p, i in inventory.items()]
-                    _scan_cache["last"] = {r["package"]: r for r in results}
                     packages = [{
                         "pkg":       r["package"],
                         "type":      r["app_type"],
@@ -5553,14 +5584,18 @@ def cmd_serve(args):
                     self._json(500, {"error": str(exc)})
 
             elif path == "/apply":
-                pkg_names = body.get("packages", [])
-                serial    = body.get("serial")
+                pkg_names       = body.get("packages", [])
+                serial          = body.get("serial")
+                include_caution = body.get("include_caution", False)
                 if not pkg_names:
                     return self._json(400, {"error": "No packages specified."})
                 try:
                     inventory = get_package_inventory(serial=serial)
                     rdep_map  = build_reverse_dep_map(inventory, db)
                     sorted_pkgs = topo_sort_removals(pkg_names, db)
+                    allowed_verdicts = {Verdict.YES}
+                    if include_caution:
+                        allowed_verdicts.add(Verdict.CAUTION)
                     results_out = []
                     for pkg in sorted_pkgs:
                         info = inventory.get(pkg)
@@ -5568,7 +5603,7 @@ def cmd_serve(args):
                             results_out.append({"pkg": pkg, "status": "not_installed"})
                             continue
                         r = classify_package(pkg, info, db, rdep_map)
-                        if r["verdict"] not in (Verdict.YES, Verdict.CAUTION) or not r["command"]:
+                        if r["verdict"] not in allowed_verdicts or not r["command"]:
                             results_out.append({"pkg": pkg, "status": "ineligible",
                                                 "verdict": r["verdict"]})
                             continue
@@ -5590,6 +5625,62 @@ def cmd_serve(args):
                     done = sum(1 for r in results_out if r["status"] == "ok")
                     self._json(200, {"results": results_out, "succeeded": done,
                                      "total": len(pkg_names)})
+                except AdbError as exc:
+                    self._json(500, {"error": str(exc)})
+
+            elif path in ("/verify", "/restore"):
+                log_text = body.get("log_text", "")
+                serial   = body.get("serial")
+                if not log_text:
+                    return self._json(400, {"error": "No log_text provided."})
+                try:
+                    # Parse directly from the string — no temp file needed
+                    actions = _parse_apply_log_from_text(log_text)
+                    if not actions:
+                        return self._json(200, {
+                            "results": [],
+                            "summary": "No applied actions found in that log.",
+                        })
+                    inventory = get_package_inventory(serial=serial)
+
+                    results_out = []
+                    if path == "/verify":
+                        for pkg, action in actions:
+                            if action == "uninstall":
+                                if pkg not in inventory:
+                                    st, detail = "confirmed", "removed ✓"
+                                elif inventory[pkg].get("is_disabled"):
+                                    st, detail = "still_present", "disabled but not fully removed"
+                                else:
+                                    st, detail = "still_present", "still installed and enabled ⚠"
+                            else:
+                                if pkg not in inventory:
+                                    st, detail = "confirmed", "not present"
+                                elif inventory[pkg].get("is_disabled"):
+                                    st, detail = "confirmed", "confirmed disabled ✓"
+                                else:
+                                    st, detail = "still_present", "re-enabled (OTA may have restored it) ⚠"
+                            results_out.append({"pkg": pkg, "status": st, "detail": detail})
+                        done = sum(1 for r in results_out if r["status"] == "confirmed")
+                    else:  # /restore
+                        for pkg, action in actions:
+                            try:
+                                if action == "uninstall":
+                                    out = run_adb(["shell", "cmd", "package",
+                                                   "install-existing", pkg], serial=serial)
+                                else:
+                                    out = run_adb(["shell", "pm", "enable",
+                                                   "--user", "0", pkg], serial=serial)
+                                results_out.append({"pkg": pkg, "status": "ok",
+                                                    "output": out.strip()})
+                            except AdbError as exc2:
+                                results_out.append({"pkg": pkg, "status": "failed",
+                                                    "detail": str(exc2)})
+                        done = sum(1 for r in results_out if r["status"] == "ok")
+                    self._json(200, {
+                        "results": results_out,
+                        "summary": f"{done}/{len(results_out)} {'confirmed' if path=='/verify' else 'restored'}.",
+                    })
                 except AdbError as exc:
                     self._json(500, {"error": str(exc)})
             else:
@@ -5654,7 +5745,7 @@ def build_parser():
                     help="skip per-package confirmation prompts")
     ap.add_argument("--dry-run",    action="store_true",
                     help="show what would run without touching the device")
-    ap.add_argument("--batch-size", type=int, default=999, metavar="N",
+    ap.add_argument("--batch-size", type=lambda x: max(1, int(x)), default=999, metavar="N",
                     help="pause after every N packages for reboot/verify (recommended: 10–20)")
 
     # ── auto ──
@@ -5668,7 +5759,7 @@ def build_parser():
                     help="skip all confirmations (use with care)")
     au.add_argument("--dry-run",    action="store_true",
                     help="simulate the full workflow without touching the device")
-    au.add_argument("--batch-size", type=int, default=999, metavar="N",
+    au.add_argument("--batch-size", type=lambda x: max(1, int(x)), default=999, metavar="N",
                     help="pause after every N packages for reboot/verify")
 
     # ── verify ──

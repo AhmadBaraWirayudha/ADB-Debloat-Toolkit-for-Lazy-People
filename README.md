@@ -60,8 +60,10 @@ python3 adb_debloat_analyzer.py auto
 
 # ── Option B: live browser mode (no CSV file needed) ──
 python3 adb_debloat_analyzer.py serve
-# Prints a URL + one-time token. Open performance_toolkit.html, click
-# "Connect to Device", enter the token. Scan & apply directly from the browser.
+# Prints a URL and a one-time token.
+# Open http://127.0.0.1:7734 in your browser — the server
+# serves the HTML toolkit directly. Enter the token, then
+# click Scan Device and Apply Selected to Device.
 
 # ── Option C: manual CSV workflow (maximum control) ──
 python3 adb_debloat_analyzer.py scan -o my_phone.csv
@@ -95,9 +97,10 @@ python3 adb_debloat_analyzer.py auto --batch-size 10     # pause every 10 packag
 python3 adb_debloat_analyzer.py serve           # default port 7734
 python3 adb_debloat_analyzer.py serve --port 8080
 ```
-Binds to `127.0.0.1` only — never reachable from outside your machine. The
-one-time token printed at startup is required for every request; close the
-terminal to invalidate it.
+Starts a server on `127.0.0.1` (loopback only — never reachable from outside your machine).
+Open `http://127.0.0.1:7734` in any browser — **the server serves the HTML toolkit directly**,
+so you don't need to open a separate file. Enter the one-time token printed at startup to
+authenticate. Close the terminal to invalidate the token and stop the server.
 
 ### `scan`
 ```bash

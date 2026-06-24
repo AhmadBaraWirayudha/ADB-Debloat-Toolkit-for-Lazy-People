@@ -97,6 +97,22 @@
   /* ---------- group quick-add ---------- */
   .grp-add-btn{font-family:var(--mono);font-size:.65rem;padding:2px 7px;border-radius:4px;border:1px solid var(--accent-line);background:var(--accent-dim);color:var(--accent);cursor:pointer;margin-left:8px;vertical-align:middle;}
   .grp-add-btn:hover{background:var(--accent);color:#0c1410;}
+  /* ---------- sortable headers ---------- */
+  th.sortable{cursor:pointer;user-select:none;}
+  th.sortable:hover{color:var(--text);}
+  th.sortable::after{content:' ↕';opacity:.35;font-size:.65rem;}
+  th.sort-asc::after{content:' ↑';opacity:1;}
+  th.sort-desc::after{content:' ↓';opacity:1;}
+  /* ---------- undo download ---------- */
+  .btn.undo{background:var(--warn-dim);border-color:rgba(242,184,75,.4);color:var(--warn);}
+  .btn.undo:hover{background:var(--warn);color:#1a1100;}
+  /* ---------- verify-from-log ---------- */
+  .verify-panel{margin-top:10px;padding:12px 14px;background:var(--panel2);border:1px solid var(--line);border-radius:8px;display:none;}
+  .verify-panel.visible{display:block;}
+  .verify-panel h4{font-family:var(--mono);font-size:.8rem;font-weight:600;margin:0 0 8px;color:var(--text-dim);}
+  .verify-log{font-family:var(--mono);font-size:.72rem;background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:8px 10px;margin-top:8px;max-height:160px;overflow-y:auto;line-height:1.7;display:none;}
+  .verify-log.visible{display:block;}
+  .vok{color:var(--accent);} .vfail{color:var(--danger);} .vskip{color:var(--text-faint);}
   .dep-badge{display:inline-flex;align-items:center;gap:3px;font-size:.65rem;font-family:var(--mono);color:var(--warn);background:var(--warn-dim);border:1px solid rgba(242,184,75,.25);border-radius:4px;padding:1px 5px;margin-left:6px;vertical-align:middle;white-space:nowrap;cursor:help;}
   /* ---------- group-by ---------- */
   .group-row{display:flex;align-items:center;gap:7px;margin-bottom:10px;flex-wrap:wrap;}
@@ -222,9 +238,20 @@
         <div class="server-row" id="srvActions" style="display:none">
           <button class="srv-btn primary" id="srvScan">📡 Scan Device</button>
           <button class="srv-btn danger"  id="srvApply" disabled>⚡ Apply Selected to Device</button>
-          <span style="font-size:.74rem;color:var(--text-faint);">Apply runs the current cart items directly — no script file needed.</span>
+          <span style="font-size:.72rem;color:var(--text-faint);flex-basis:100%;margin-top:2px;">Package removals only — tweaks in your script aren't sent via this button.</span>
         </div>
         <div class="apply-log" id="applyLog"></div>
+        <!-- Verify from apply log -->
+        <div class="verify-panel" id="verifyPanel">
+          <h4>Verify / Restore from Apply Log</h4>
+          <div class="server-row">
+            <label class="file-btn" for="logFileInput" style="font-size:.75rem;padding:6px 11px;">Upload apply log</label>
+            <input type="file" id="logFileInput" accept=".txt" style="display:none">
+            <button class="srv-btn" id="srvVerify" disabled>✓ Verify</button>
+            <button class="srv-btn" id="srvRestore" disabled>↩ Restore all</button>
+          </div>
+          <div class="verify-log" id="verifyLog"></div>
+        </div>
       </div>
     </div>
 
@@ -265,7 +292,12 @@
         <div style="overflow-x:auto;">
           <table>
             <thead>
-              <tr><th>Package</th><th>What it does</th><th>Verdict</th><th></th></tr>
+              <tr>
+                <th class="sortable" data-sort="pkg">Package</th>
+                <th class="sortable" data-sort="desc">What it does</th>
+                <th class="sortable" data-sort="verdict">Verdict</th>
+                <th></th>
+              </tr>
             </thead>
             <tbody id="bloatRows"></tbody>
           </table>
@@ -302,9 +334,13 @@
         <button class="btn primary" id="dlSh">Download .sh (Mac/Linux)</button>
         <button class="btn primary" id="dlBat">Download .bat (Windows)</button>
       </div>
+      <div class="undo-row" id="undoRow" style="display:none">
+        <button class="btn undo" id="dlUndoSh">↩ Undo .sh (Mac/Linux)</button>
+        <button class="btn undo" id="dlUndoBat">↩ Undo .bat (Windows)</button>
+      </div>
       <div class="copy-msg" id="copyMsg"></div>
       <p class="footnote" id="cartSavedNote" style="color:var(--text-faint);font-size:.72rem;margin-top:6px;display:none">💾 Cart auto-saved — will restore after page refresh.</p>
-      <p class="footnote">Each downloaded file also lists the matching "undo" command for every reversible item, as comments at the bottom. Review every line before running — especially anything marked Caution.</p>
+      <p class="footnote">Undo buttons appear when your cart contains reversible items. Review every line before running anything.</p>
     </div>
   </div>
 </div>
@@ -391,7 +427,31 @@ const TWEAKS = [
 let cart = [];     // {id, label, cmd, revert}
 let bloatRows = SAMPLE_ROWS;
 let currentGroup = 'none';  // 'none' | 'brand' | 'source' | 'partition'
+let sortCol = null;          // null | 'pkg' | 'desc' | 'verdict'
+let sortAsc  = true;
 const PKG_NAME_RE = /^[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)+$/;
+const VERDICT_ORDER = {Yes:0, Caution:1, Unknown:2, No:3};
+
+function applySortToRows(rows){
+  if(!sortCol) return rows;
+  return [...rows].sort((a, b)=>{
+    let va, vb;
+    if(sortCol==='pkg')     { va=a.pkg.toLowerCase();   vb=b.pkg.toLowerCase(); }
+    else if(sortCol==='desc'){ va=a.desc.toLowerCase(); vb=b.desc.toLowerCase(); }
+    else                     { va=VERDICT_ORDER[a.verdict]??9; vb=VERDICT_ORDER[b.verdict]??9; }
+    if(va<vb) return sortAsc?-1:1;
+    if(va>vb) return sortAsc? 1:-1;
+    return 0;
+  });
+}
+
+function updateSortHeaders(){
+  document.querySelectorAll('th[data-sort]').forEach(th=>{
+    const col = th.getAttribute('data-sort');
+    th.classList.toggle('sort-asc',  col===sortCol &&  sortAsc);
+    th.classList.toggle('sort-desc', col===sortCol && !sortAsc);
+  });
+}
 
 function inferBrand(pkg){
   if(/^com\.samsung\.|^com\.sec\./.test(pkg))        return 'Samsung';
@@ -423,12 +483,16 @@ function getGroupKey(r){
 function renderBloatRows(){
   const tbody = document.getElementById('bloatRows');
   const q = getSearchFilter();
-  const visible = q
+  let visible = q
     ? bloatRows.filter(r => r.pkg.toLowerCase().includes(q) || r.desc.toLowerCase().includes(q))
     : bloatRows;
 
+  // Apply column sort before grouping — within each group rows will be sorted
+  visible = applySortToRows(visible);
+
   if(visible.length === 0){
     tbody.innerHTML = `<tr><td colspan="4" style="padding:18px 8px;color:var(--text-faint);font-size:.84rem;">No packages match "${escapeHtml(q)}".</td></tr>`;
+    updateSortHeaders();
     return;
   }
 
@@ -520,7 +584,18 @@ function renderBloatRows(){
       btn.disabled=true; btn.textContent='Added'; btn.classList.add('added');
     });
   });
+  updateSortHeaders();
 }
+
+// Column-sort header click handler (registered once; renderBloatRows re-runs on each click)
+document.querySelectorAll('th[data-sort]').forEach(th=>{
+  th.addEventListener('click', ()=>{
+    const col = th.getAttribute('data-sort');
+    if(sortCol === col){ sortAsc = !sortAsc; }
+    else { sortCol = col; sortAsc = true; }
+    renderBloatRows();
+  });
+});
 
 /* ---------------- CSV parsing (RFC4180-aware) ---------------- */
 function parseCSV(text){
@@ -764,6 +839,7 @@ function renderCart(){
     });
   }
   document.getElementById('scriptPreview').value = buildScriptText('#');
+  refreshUndoRow();
 }
 
 function buildScriptText(commentChar){
@@ -862,6 +938,10 @@ function setServerStatus(ok, msg){
   serverConnected = ok;
   document.getElementById('srvActions').style.display = ok ? 'flex' : 'none';
   if(!ok) document.getElementById('srvDeviceInfo').style.display = 'none';
+  // Keep verify panel and its buttons in sync with connection state
+  document.getElementById('verifyPanel').classList.toggle('visible', ok);
+  document.getElementById('srvVerify').disabled  = !ok || !uploadedLogContent;
+  document.getElementById('srvRestore').disabled = !ok || !uploadedLogContent;
   // Sync the Apply button — needs both serverConnected and cart state
   refreshApplyBtn();
 }
@@ -945,6 +1025,9 @@ document.getElementById('srvApply').addEventListener('click', async ()=>{
   const log = document.getElementById('applyLog');
   log.innerHTML = ''; log.className = 'apply-log visible';
   const packages = bloatCart.map(c => c.id.replace('bloat-', ''));
+  // If any cart item's command uses pm disable-user it's a Caution package.
+  // Tell the server to include Caution so those aren't silently skipped.
+  const include_caution = bloatCart.some(c => c.cmd.includes('disable-user'));
   const btn = document.getElementById('srvApply');
   btn.disabled = true; btn.textContent = '⚡ Applying…';
 
@@ -958,7 +1041,7 @@ document.getElementById('srvApply').addEventListener('click', async ()=>{
 
   logLine(`Applying ${packages.length} package(s) via live server…`);
   try{
-    const resp = await serverFetch('/apply', 'POST', { packages });
+    const resp = await serverFetch('/apply', 'POST', { packages, include_caution });
     const data = await resp.json();
     if(!resp.ok){ throw new Error(data.error || 'Apply failed'); }
     data.results.forEach(r => {
@@ -1024,6 +1107,102 @@ document.getElementById('addAllTweaks').addEventListener('click', ()=>{
   document.getElementById('csvStatus').textContent =
     added ? `Added ${added} low-risk tweaks.` : 'All low-risk tweaks are already in your script.';
 });
+
+/* ── undo script generation ─────────────────────────────────── */
+function buildUndoScript(commentChar){
+  const reverts = cart.filter(c => c.revert);
+  if(!reverts.length) return null;
+  const isSh = commentChar === '#';
+  const lines = [
+    `${commentChar} ADB Undo Script — generated by ADB Build Station on ${new Date().toISOString().slice(0,10)}`,
+    `${commentChar} Run this to reverse the changes applied by the companion script.`,
+    '',
+  ];
+  if(isSh){
+    lines.push('if ! command -v adb >/dev/null 2>&1; then');
+    lines.push('  echo "Error: adb not found on PATH."; exit 1');
+    lines.push('fi');
+    lines.push('');
+  }
+  reverts.forEach(c => {
+    lines.push(`${commentChar} Undo: ${c.label}`);
+    lines.push(c.revert);
+    lines.push('');
+  });
+  if(isSh){ lines.push('echo "Undo complete."'); }
+  return lines.join('\n');
+}
+
+function refreshUndoRow(){
+  const hasReverts = cart.some(c => c.revert);
+  document.getElementById('undoRow').style.display = hasReverts ? 'flex' : 'none';
+}
+
+document.getElementById('dlUndoSh').addEventListener('click', ()=>{
+  const s = buildUndoScript('#');
+  if(s) download('adb_undo.sh', `#!/usr/bin/env bash\n${s}\n`);
+});
+document.getElementById('dlUndoBat').addEventListener('click', ()=>{
+  const s = buildUndoScript('REM');
+  if(s) download('adb_undo.bat', `@echo off\r\n${s.replace(/\n/g,'\r\n')}\r\npause\r\n`);
+});
+
+/* ── verify/restore from log file ───────────────────────────── */
+let uploadedLogContent = null;
+
+document.getElementById('logFileInput').addEventListener('change', function(e){
+  const file = e.target.files[0];
+  if(!file) return;
+  const reader = new FileReader();
+  reader.onload = ev => {
+    uploadedLogContent = ev.target.result;
+    document.getElementById('srvVerify').disabled  = !serverConnected;
+    document.getElementById('srvRestore').disabled = !serverConnected;
+  };
+  reader.readAsText(file);
+});
+
+async function runServerLogOp(endpoint){
+  if(!uploadedLogContent){ alert('Upload an apply log first.'); return; }
+  const log   = document.getElementById('verifyLog');
+  const lines = uploadedLogContent.split('\n').filter(l => {
+    const p = l.trim().split(/\s+/);
+    return p.length >= 2 && ['UNINSTALL','DISABLE'].includes(p[0].toUpperCase());
+  });
+  if(!lines.length){ log.innerHTML = '<span class="vskip">No applied actions found in that log file.</span>'; log.className='verify-log visible'; return; }
+
+  const packages = lines.map(l => l.trim().split(/\s+/)[1]);
+  log.innerHTML = `<span class="vskip">Running ${endpoint} on ${packages.length} package(s)…</span>`;
+  log.className = 'verify-log visible';
+
+  try{
+    const resp = await serverFetch(endpoint === 'verify' ? '/verify' : '/restore', 'POST',
+                                   { packages, log_text: uploadedLogContent });
+    const data = await resp.json();
+    if(!resp.ok){ throw new Error(data.error || 'Request failed'); }
+    log.innerHTML = '';
+    (data.results || []).forEach(r => {
+      const line = document.createElement('div');
+      if(r.status === 'confirmed' || r.status === 'ok'){
+        line.className = 'vok';
+        line.textContent = `✓  ${r.pkg}  ${r.detail || r.output || ''}`;
+      } else if(r.status === 'failed' || r.status === 'still_present'){
+        line.className = 'vfail';
+        line.textContent = `✗  ${r.pkg}  ${r.detail || r.output || ''}`;
+      } else {
+        line.className = 'vskip';
+        line.textContent = `—  ${r.pkg}  ${r.status}`;
+      }
+      log.appendChild(line);
+    });
+    if(data.summary) { const s=document.createElement('div'); s.textContent=data.summary; log.appendChild(s); }
+  }catch(e){
+    log.innerHTML = `<span class="vfail">Error: ${escapeHtml(e.message)}</span>`;
+  }
+}
+
+document.getElementById('srvVerify').addEventListener('click',  () => runServerLogOp('verify'));
+document.getElementById('srvRestore').addEventListener('click', () => runServerLogOp('restore'));
 
 document.getElementById('copyBtn').addEventListener('click', async ()=>{
   const text = document.getElementById('scriptPreview').value;
